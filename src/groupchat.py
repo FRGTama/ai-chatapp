@@ -81,6 +81,8 @@ class Hub:
         self.typing = set()
         self.jobs = queue.Queue()
         self.stop_flag = threading.Event()
+        self.mode = CFG.get("mode", "moderated")  # "moderated" or "free"
+        self.log_lock = threading.Lock()
         DATA.mkdir(exist_ok=True)
         if LOG.exists():
             for line in LOG.read_text(encoding="utf-8").splitlines()[-200:]:
@@ -100,7 +102,7 @@ class Hub:
         with self.cond:
             self.messages.append(msg)
         if kind == "message":
-            with open(LOG, "a", encoding="utf-8") as f:
+            with self.log_lock, open(LOG, "a", encoding="utf-8") as f:
                 f.write(json.dumps(msg, ensure_ascii=False) + "\n")
         self.emit({"type": "message", "message": msg})
         return msg
@@ -152,11 +154,31 @@ def check_member(m):
         return "offline"
 
 
+_refresh_lock = threading.Lock()
+
+
 def refresh_status():
-    WORKDIR.mkdir(exist_ok=True)
-    for m in MEMBERS.values():
-        m["status"] = check_member(m)
-    HUB.emit_status()
+    """Re-check every member in parallel, showing 'checking…' right away."""
+    if not _refresh_lock.acquire(blocking=False):
+        return  # a check is already running
+    try:
+        WORKDIR.mkdir(exist_ok=True)
+        for m in MEMBERS.values():
+            m["status"] = "checking"
+        HUB.emit_status()
+
+        def check(m):
+            m["status"] = check_member(m)
+            HUB.emit_status()
+
+        threads = [threading.Thread(target=check, args=(m,), daemon=True) for m in MEMBERS.values()]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        HUB.emit({"type": "refreshed"})
+    finally:
+        _refresh_lock.release()
 
 
 # ------------------------------------------------------------------ prompts
@@ -167,19 +189,48 @@ def display_name(author):
     return MEMBERS[author]["name"] if author in MEMBERS else author
 
 
-def transcript_text():
-    msgs = [m for m in HUB.messages if m["kind"] == "message"][-CFG["history_messages"]:]
-    return "\n\n".join(f"[{display_name(m['author'])}]: {m['text'][:2000]}" for m in msgs)
+HUMAN_LABEL = "User (the human)"  # never "You": to a model, "You" reads as itself
 
 
-def system_prompt(m):
+def sender_label(author, viewer=None):
+    if author == "you":
+        return HUMAN_LABEL
+    name = display_name(author)
+    return f"{name} (you)" if viewer and author == viewer["id"] else name
+
+
+def chat_messages():
+    return [m for m in HUB.messages if m["kind"] == "message"][-CFG["history_messages"]:]
+
+
+def transcript_text(viewer=None):
+    """Each message wrapped with its real sender, so nobody gets credit for someone else's words."""
+    return "\n".join(
+        f'<message n="{i}" from="{sender_label(m["author"], viewer)}">\n{m["text"][:2000]}\n</message>'
+        for i, m in enumerate(chat_messages(), 1))
+
+
+FREE_RULES = (
+    "\n- FREE-FOR-ALL MODE: every member sees each message at the same moment and decides on "
+    "their own whether to reply, so others may be answering right now too. Only reply if your "
+    "role gives you something new or different to say - a different angle, a disagreement, a "
+    "concrete addition. If you'd mostly be agreeing or repeating, reply PASS. Passing is normal "
+    "and good; a chat where everyone answers everything is noisy."
+)
+
+
+def system_prompt(m, free=False):
     others = ", ".join(f"{o['name']} (@{o['id']}, {o['role'].split(':')[0]})"
                        for o in MEMBERS.values() if o["id"] != m["id"])
     return (
         f"You are {m['name']}, one member of a friendly group chat. The other members are the "
-        f"human user (shown as 'You') and these AIs: {others}.\n"
+        f"human user (shown as '{HUMAN_LABEL}') and these AIs: {others}.\n"
         f"Your role: you are {m['role']}\n\n"
         "Rules:\n"
+        "- Every message is wrapped as <message from=\"...\">, and the from attribute is the TRUE "
+        "sender. Credit ideas and questions only to that sender: if the human asked something, "
+        "the human asked it, not another AI. Your own earlier messages are marked '(you)'. When you "
+        "talk to the human, just say 'you' (not '@user' or their label).\n"
         f"- Write exactly ONE chat message as {m['name']}. Keep it short (1-5 sentences) unless the "
         "user asks for detail. Plain text or light Markdown.\n"
         "- React to what the others actually said: build on it, question it, or disagree when you "
@@ -187,23 +238,27 @@ def system_prompt(m):
         "- To ask a specific member something, mention them like @claude, @chatgpt or @qwen and "
         "ask a question. Only use @ when you really want their answer; otherwise refer to them "
         "by name without the @.\n"
-        "- Never write messages for other members and don't start with your own name.\n"
+        "- Never write messages for other members and don't start with your own name. Reply with "
+        "just your message text - don't wrap it in <message> tags.\n"
         "- Reply in the language the user writes in.\n"
         "- If you have nothing useful to add, reply with exactly: PASS"
+        + (FREE_RULES if free else "")
     )
 
 
 def user_prompt(m):
-    return (f"Group chat so far:\n\n{transcript_text()}\n\n"
-            f"Write {m['name']}'s next message now (or PASS).")
+    msgs = chat_messages()
+    last = f"The latest message is from {sender_label(msgs[-1]['author'], m)}. " if msgs else ""
+    return (f"Group chat so far:\n\n{transcript_text(m)}\n\n"
+            f"{last}Write {m['name']}'s next message now (or PASS).")
 
 
 # ----------------------------------------------------------------- backends
 
-def ask_ollama(m):
+def ask_ollama(m, free=False):
     body = {
         "model": m.get("model", CFG["ollama_model"]),
-        "messages": [{"role": "system", "content": system_prompt(m)},
+        "messages": [{"role": "system", "content": system_prompt(m, free)},
                      {"role": "user", "content": user_prompt(m)}],
         "stream": False, "think": False, "keep_alive": "10m",
         "options": {"num_ctx": CFG["num_ctx"]},
@@ -215,9 +270,9 @@ def ask_ollama(m):
         return json.loads(r.read().decode("utf-8"))["message"]["content"]
 
 
-def ask_claude(m):
+def ask_claude(m, free=False):
     sp = WORKDIR / f"claude-system-{uuid.uuid4().hex[:8]}.txt"
-    sp.write_text(system_prompt(m), encoding="utf-8")
+    sp.write_text(system_prompt(m, free), encoding="utf-8")
     try:
         cmd = [shutil.which("claude"), "-p", "--tools", "", "--no-session-persistence",
                "--output-format", "text", "--system-prompt-file", str(sp)]
@@ -231,7 +286,7 @@ def ask_claude(m):
     return r.stdout
 
 
-def ask_codex(m):
+def ask_codex(m, free=False):
     out = WORKDIR / f"codex-last-{uuid.uuid4().hex[:8]}.txt"
     cmd = [shutil.which("codex"), "exec", "-s", "read-only", "--skip-git-repo-check",
            "--ephemeral", "--color", "never", "-o", str(out)]
@@ -241,7 +296,7 @@ def ask_codex(m):
         cmd += ["-c", kv]
     cmd.append("-")  # prompt from stdin
     try:
-        r = run(cmd, stdin=system_prompt(m) + "\n\n" + user_prompt(m), timeout=300)
+        r = run(cmd, stdin=system_prompt(m, free) + "\n\n" + user_prompt(m), timeout=300)
         text = out.read_text(encoding="utf-8") if out.exists() else ""
     finally:
         out.unlink(missing_ok=True)
@@ -255,6 +310,9 @@ BACKENDS = {"ollama": ask_ollama, "claude": ask_claude, "codex": ask_codex}
 
 def clean_reply(m, text):
     text = (text or "").strip()
+    # drop a copied transcript wrapper like <message from="Qwen"> ... </message>
+    text = re.sub(r"^<message\b[^>]*>\s*", "", text, flags=re.I)
+    text = re.sub(r"\s*</?message>\s*$", "", text, flags=re.I).strip()
     # drop a self-label like "[Claude]:" or "Claude:" at the start
     text = re.sub(rf"^\[?{re.escape(m['name'])}\]?\s*:\s*", "", text, flags=re.I).strip()
     return text
@@ -307,46 +365,86 @@ def pick_speaker():
         return candidates[0]
 
 
+def ask_member(mid, free=False):
+    """Get one reply from a member and post it. Returns the reply text, or None."""
+    m = MEMBERS[mid]
+    if m["enabled"] and m["status"] != "online":  # status may be stale (e.g. just signed in)
+        m["status"] = check_member(m)
+        HUB.emit_status()
+    if not available(mid):
+        HUB.post("system", f"{m['name']} is {m['status'] if m['enabled'] else 'muted'}, skipping.", "notice")
+        return None
+    HUB.set_typing(mid, True)
+    started = time.time()
+    try:
+        reply = clean_reply(m, BACKENDS[m["kind"]](m, free))
+    except Exception as e:
+        HUB.post("system", f"{m['name']} couldn't reply: {e}", "notice")
+        return None
+    finally:
+        HUB.set_typing(mid, False)
+    if HUB.stop_flag.is_set():
+        return None
+    if not reply or reply.strip(" .!*").upper() == "PASS":
+        if not free:  # in free-for-all, staying quiet is normal - don't announce it
+            HUB.post("system", f"{m['name']} passed.", "notice")
+        return None
+    HUB.post(mid, reply, secs=round(time.time() - started, 1))
+    return reply
+
+
+def followups(mid, reply, turn):
+    """Members this reply asks a question of (a passing '@qwen said' isn't a request)."""
+    if "?" not in reply:
+        return
+    for other in mentions(reply):
+        if other != mid and other not in turn and MEMBERS[other]["enabled"]:
+            turn.append(other)
+
+
 def handle_user_message(text):
     HUB.stop_flag.clear()
+    replies, limit = 0, CFG["max_ai_replies_per_message"]
     turn = [mid for mid in mentions(text) if MEMBERS[mid]["enabled"]]
-    if not turn:
+
+    if not turn and HUB.mode == "free":
+        # Free-for-all: everyone sees the message at once and decides alone whether to reply.
+        everyone = [mid for mid in MEMBERS if MEMBERS[mid]["enabled"]]
+        if not everyone:
+            HUB.post("system", "Every member is muted.", "notice")
+            return
+        results = {}
+
+        def one(mid):
+            results[mid] = ask_member(mid, free=True)
+
+        threads = [threading.Thread(target=one, args=(mid,), daemon=True) for mid in everyone]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        said = {mid: r for mid, r in results.items() if r}
+        replies = len(said)
+        if not said and not HUB.stop_flag.is_set():
+            HUB.post("system", "Nobody had anything to add.", "notice")
+        for mid, reply in said.items():
+            followups(mid, reply, turn)
+    elif not turn:
         pick = pick_speaker()
         if not pick:
             HUB.post("system", "No AI member is online. Check the member list on the right.", "notice")
             return
         turn = [pick]
-    replies, limit = 0, CFG["max_ai_replies_per_message"]
+
     while turn and not HUB.stop_flag.is_set():
         if replies >= limit:
             HUB.post("system", f"Reached {limit} AI replies for this message. Send another message to continue.", "notice")
             return
         mid = turn.pop(0)
-        m = MEMBERS[mid]
-        if not available(mid):
-            HUB.post("system", f"{m['name']} is {m['status'] if m['enabled'] else 'muted'}, skipping.", "notice")
-            continue
-        HUB.set_typing(mid, True)
-        started = time.time()
-        try:
-            reply = clean_reply(m, BACKENDS[m["kind"]](m))
-        except Exception as e:
-            HUB.post("system", f"{m['name']} couldn't reply: {e}", "notice")
-            continue
-        finally:
-            HUB.set_typing(mid, False)
-        if HUB.stop_flag.is_set():
-            return
-        if not reply or reply.strip(" .!*").upper() == "PASS":
-            HUB.post("system", f"{m['name']} passed.", "notice")
-            continue
-        HUB.post(mid, reply, secs=round(time.time() - started, 1))
-        replies += 1
-        if "?" not in reply:  # a passing mention ("as @qwen said") isn't a request to answer
-            continue
-        for other in mentions(reply):
-            if other != mid and other not in turn and MEMBERS[other]["enabled"]:
-                turn.append(other)
+        reply = ask_member(mid)
+        if reply:
+            replies += 1
+            followups(mid, reply, turn)
 
 
 def worker():
@@ -391,6 +489,7 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/api/state":
             with HUB.cond:
                 self.send_json({"messages": HUB.messages[-200:], "members": HUB.members_public(),
+                                "mode": HUB.mode,
                                 "typing": sorted(HUB.typing), "cursor": len(HUB.events)})
         elif url.path == "/api/events":
             self.stream_events(url)
@@ -444,6 +543,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "unknown member"}, 404)
             m["enabled"] = bool(body.get("enabled"))
             HUB.emit_status()
+            self.send_json({"ok": True})
+        elif path == "/api/mode":
+            mode = body.get("mode")
+            if mode not in ("moderated", "free"):
+                return self.send_json({"error": "mode must be 'moderated' or 'free'"}, 400)
+            HUB.mode = mode
+            HUB.emit({"type": "mode", "mode": mode})
             self.send_json({"ok": True})
         elif path == "/api/refresh":
             threading.Thread(target=refresh_status, daemon=True).start()

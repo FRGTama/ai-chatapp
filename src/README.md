@@ -21,8 +21,12 @@ Then open http://127.0.0.1:8765.
   - **Claude:** joins through the Claude Code CLI (`claude -p`) with no tools, so it can only talk. Sign in once with `claude auth login`.
   - **ChatGPT:** joins through the Codex CLI (`codex exec`) in a read-only sandbox. Sign in once with `codex login`.
   - **Qwen:** runs locally through Ollama.
-- **Turn-taking:** `@claude`, `@chatgpt`, `@qwen` or `@all` picks who answers. With no mention, the local model picks someone. An AI that @mentions another *and asks a question* pulls them in. At most `max_ai_replies_per_message` AI replies (default 4) follow each of your messages.
-- **Controls:** click a member to mute them. **Stop** interrupts the AIs.
+- **Turn-taking:** `@claude`, `@chatgpt`, `@qwen` or `@all` picks who answers. With no mention, it depends on the mode in the header:
+  - **Moderated:** the local model picks one AI to answer.
+  - **Free-for-all:** every AI sees your message at once and replies only if it has something to add (otherwise it quietly passes). This uses more of your subscription limits.
+
+  An AI that @mentions another *and asks a question* pulls them in. At most `max_ai_replies_per_message` AI replies (default 4) follow each of your messages. To start in free-for-all, set `"mode": "free"` in the `groupchat` section of `config.json`.
+- **Controls:** click a member to mute them. **Stop** interrupts the AIs. A typing bubble shows each AI that is preparing an answer.
 - **Settings:** an optional `"groupchat"` section in `config.json` overrides members, roles, port and limits (see `DEFAULTS` in `groupchat.py`).
 - **Privacy:** everything in this chat is sent to Anthropic and OpenAI. The log is saved in `data/groupchat.jsonl`.
 

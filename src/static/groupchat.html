@@ -27,6 +27,9 @@
   button:hover { filter: brightness(1.12); }
   button.danger { background: #da373c; }
   button.ghost { background: transparent; color: var(--muted); }
+  .modes { display: flex; background: var(--bg-3); border-radius: 6px; padding: 2px; }
+  .modes button { background: transparent; color: var(--muted); padding: 4px 10px; font-size: 13px; }
+  .modes button.on { background: #404249; color: var(--text); }
 
   #log { flex: 1; overflow-y: auto; padding: 16px 0 8px; }
   .msg { display: grid; grid-template-columns: 56px 1fr; padding: 2px 16px 2px 0; }
@@ -57,6 +60,14 @@
                background: var(--muted); animation: blink 1.2s infinite; }
   .dots span:nth-child(2) { animation-delay: .2s; } .dots span:nth-child(3) { animation-delay: .4s; }
   @keyframes blink { 0%, 60%, 100% { opacity: .25 } 30% { opacity: 1 } }
+  .msg.typing-row .bubble { display: inline-flex; align-items: center; gap: 4px; background: var(--bg-2);
+                            border-radius: 12px; padding: 9px 12px; margin-top: 3px; }
+  .msg.typing-row .bubble span { width: 7px; height: 7px; border-radius: 50%; background: var(--muted);
+                                 animation: bounce 1.3s infinite; }
+  .msg.typing-row .bubble span:nth-child(2) { animation-delay: .15s; }
+  .msg.typing-row .bubble span:nth-child(3) { animation-delay: .3s; }
+  .msg.typing-row .label { color: var(--muted); font-size: 12px; font-style: italic; font-weight: 400; }
+  @keyframes bounce { 0%, 60%, 100% { transform: translateY(0); opacity: .4 } 30% { transform: translateY(-4px); opacity: 1 } }
   .composer { display: flex; align-items: flex-end; gap: 8px; background: #383a40; border-radius: 8px; padding: 10px 12px; }
   textarea { flex: 1; resize: none; background: transparent; border: 0; outline: 0; color: var(--text);
              font: inherit; max-height: 200px; }
@@ -87,6 +98,10 @@
     <span class="hash">#</span><h1>ai-lounge</h1>
     <span class="topic">You, Claude, ChatGPT and a local model in one room</span>
     <span class="spacer"></span>
+    <div class="modes" id="modes">
+      <button data-mode="moderated" title="With no @mention, the local model picks one AI to answer">Moderated</button>
+      <button data-mode="free" title="With no @mention, every AI sees your message and decides for itself whether to reply">Free-for-all</button>
+    </div>
     <button class="danger" id="stop" title="Stop the AIs replying">Stop</button>
   </header>
   <div id="log"></div>
@@ -105,7 +120,7 @@
     <button id="refresh" class="ghost">Recheck status</button>
     <button id="reset" class="ghost">Clear chat</button>
   </div>
-  <p class="help">Click a member to mute or unmute them. With no @mention, the local model picks who answers.</p>
+  <p class="help" id="modehelp"></p>
 </aside>
 
 <script>
@@ -171,8 +186,21 @@ function renderMessages() {
         <div class="body">${md(m.text)}</div></div></div>`;
     prev = m;
   }
+  html += typingBubbles();
   log.innerHTML = html;
   if (nearBottom) log.scrollTop = log.scrollHeight;
+}
+
+// One "typing" row per member who is preparing an answer, where their message will appear.
+function typingBubbles() {
+  return typing.map(id => {
+    const who = memberById(id);
+    return `<div class="msg first typing-row">
+      <div class="avatar" style="background:${who.color}">${esc(who.name[0])}</div>
+      <div><div class="meta"><span class="name" style="color:${who.color}">${esc(who.name)}</span>
+        <span class="label">is typing…</span></div>
+        <div class="bubble"><span></span><span></span><span></span></div></div></div>`;
+  }).join("");
 }
 
 const STATUS_TEXT = { online: "online", checking: "checking…", "not signed in": "not signed in",
@@ -197,15 +225,30 @@ function renderTyping() {
 
 function apply(ev) {
   if (ev.type === "message") { messages.push(ev.message); renderMessages(); }
-  else if (ev.type === "typing") { typing = ev.members; renderTyping(); renderMembers(); }
+  else if (ev.type === "typing") { typing = ev.members; renderTyping(); renderMembers(); renderMessages(); }
   else if (ev.type === "status") { members = ev.members; renderMembers(); renderMessages(); }
   else if (ev.type === "reset") { messages = []; renderMessages(); }
+  else if (ev.type === "refreshed") { setRefreshing(false); }
+  else if (ev.type === "mode") { renderMode(ev.mode); }
+}
+
+function renderMode(mode) {
+  document.querySelectorAll("#modes button").forEach(b => b.classList.toggle("on", b.dataset.mode === mode));
+  $("#modehelp").textContent = "Click a member to mute or unmute them. " + (mode === "free"
+    ? "Free-for-all: with no @mention, every AI sees your message and replies only if it has something to add."
+    : "Moderated: with no @mention, the local model picks one AI to answer.");
+}
+
+function setRefreshing(on) {
+  const b = $("#refresh");
+  b.disabled = on;
+  b.textContent = on ? "Checking…" : "Recheck status";
 }
 
 async function start() {
   const st = await (await fetch("/api/state")).json();
   members = st.members; messages = st.messages; typing = st.typing;
-  renderMembers(); renderMessages(); renderTyping();
+  renderMembers(); renderMessages(); renderTyping(); renderMode(st.mode);
   log.scrollTop = log.scrollHeight;
   const es = new EventSource(`/api/events?since=${st.cursor}`);
   es.onmessage = (e) => apply(JSON.parse(e.data));
@@ -226,8 +269,13 @@ input.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
 $("#stop").onclick = () => post("/api/stop");
+$("#modes").onclick = (e) => { const b = e.target.closest("button"); if (b) post("/api/mode", { mode: b.dataset.mode }); };
 $("#reset").onclick = () => { if (confirm("Clear the whole chat?")) post("/api/reset"); };
-$("#refresh").onclick = () => post("/api/refresh");
+$("#refresh").onclick = () => {
+  setRefreshing(true);
+  post("/api/refresh");
+  setTimeout(() => setRefreshing(false), 60000);  // never stay stuck if an event is missed
+};
 $("#members").onclick = (e) => {
   const el = e.target.closest(".member"); if (!el) return;
   const m = members.find(x => x.id === el.dataset.id);
