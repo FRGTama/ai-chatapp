@@ -10,6 +10,22 @@ A terminal chat agent that runs on Ollama, learns facts about you, and messages 
    ```
    Use `python src/agent.py --demo` to try it out with check-ins every minute (and no quiet hours).
 
+## Group chat (web page)
+A Discord-style room where you, Claude, ChatGPT and the local model talk together.
+```
+python src/groupchat.py
+```
+Then open http://127.0.0.1:8765.
+
+- **Members:**
+  - **Claude:** joins through the Claude Code CLI (`claude -p`) with no tools, so it can only talk. Sign in once with `claude auth login`.
+  - **ChatGPT:** joins through the Codex CLI (`codex exec`) in a read-only sandbox. Sign in once with `codex login`.
+  - **Qwen:** runs locally through Ollama.
+- **Turn-taking:** `@claude`, `@chatgpt`, `@qwen` or `@all` picks who answers. With no mention, the local model picks someone. An AI that @mentions another *and asks a question* pulls them in. At most `max_ai_replies_per_message` AI replies (default 4) follow each of your messages.
+- **Controls:** click a member to mute them. **Stop** interrupts the AIs.
+- **Settings:** an optional `"groupchat"` section in `config.json` overrides members, roles, port and limits (see `DEFAULTS` in `groupchat.py`).
+- **Privacy:** everything in this chat is sent to Anthropic and OpenAI. The log is saved in `data/groupchat.jsonl`.
+
 ## Commands
 | Command | What it does |
 |---|---|
