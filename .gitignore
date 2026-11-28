@@ -1,0 +1,12 @@
+# Personal data the agent writes (profile, chat history, state)
+src/data/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Local secrets (for later phases: API tokens, OAuth files)
+.env
+credentials*.json
+token*.json
