@@ -7,6 +7,7 @@ The room (groupchat.py) only talks to agents through AgentRuntime:
   interrupt(agent, channel)  stop its current turn (only if it's for that channel)
   close(agent) / close_all() end the CLI process (the worktree and branch stay)
   info(agent)                session state, branch and worktree for the UI
+  stats(agent)               telemetry for the profile card: model, turns, tokens, limits...
   authenticate(token)        which agent a room-tool callback comes from
 
 Agents reach the room through the MCP tools in room_mcp.py, which call back over loopback HTTP
@@ -23,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 
 from agent_sessions import ClaudeSession, CodexSession
 
@@ -60,6 +62,15 @@ def codex_launcher(exe, run_dir, agent):
 LAUNCHERS = {"claude": claude_launcher, "codex": codex_launcher}
 
 
+def new_stats(started=None):
+    """Per-session telemetry, filled from the session events (see agent_sessions.py)."""
+    return {"started": started, "model": None, "version": None, "effort": None,
+            "turns": 0, "steps": 0, "errors": 0, "work_secs": 0.0, "last_turn_secs": None,
+            "busy_since": None, "last_active": None,
+            "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0, "context": None, "window": None,
+            "limits": None}
+
+
 class AgentRuntime:
     def __init__(self, repo, home, callback, on_event, options=None):
         """on_event(agent, kind, text, channel) gets the session events (see agent_sessions.py)
@@ -78,7 +89,7 @@ class AgentRuntime:
             raise ValueError(f"unknown agent kind '{kind}'")
         self.agents[agent] = {"kind": kind, "session": None, "status": "idle", "busy": False,
                               "token": None, "path": self.home / agent,
-                              "queue": [], "turn": None,
+                              "queue": [], "turn": None, "stats": new_stats(), "sessions": 0,
                               "branch": f"feat/agent-{agent}"}
 
     def info(self, agent):
@@ -87,6 +98,15 @@ class AgentRuntime:
         return {"session": a["status"], "busy": a["busy"], "turn": a["turn"] if a["busy"] else None,
                 "queued": len(a["queue"]),
                 "branch": a["branch"] if exists else "", "worktree": str(a["path"]) if exists else ""}
+
+    def stats(self, agent):
+        with self.lock:
+            a = self.agents[agent]
+            out = dict(a["stats"], sessions=a["sessions"], queued=len(a["queue"]))
+        now = time.time()
+        out["uptime_secs"] = round(now - out["started"]) if out["started"] and a["session"] else None
+        out["busy_secs"] = round(now - out["busy_since"]) if out["busy_since"] else None
+        return out
 
     def running(self, agent):
         return self.agents[agent]["session"] is not None
@@ -109,6 +129,7 @@ class AgentRuntime:
                 return
             channel, text = a["queue"].pop(0)
             a.update(busy=True, turn=channel)
+            a["stats"]["busy_since"] = time.time()
             session = a["session"]
         self.on_event(agent, "state", "", channel)
         try:
@@ -173,7 +194,8 @@ class AgentRuntime:
                       lambda kind, text: self._event(agent, holder.get("s"), kind, text),
                       lambda detail: self._exit(agent, holder.get("s"), detail))
         holder["s"] = session
-        a.update(session=session, token=token, status="starting")
+        a.update(session=session, token=token, status="starting", stats=new_stats(time.time()))
+        a["sessions"] += 1
         session.start()
 
     def _event(self, agent, session, kind, text):
@@ -182,6 +204,7 @@ class AgentRuntime:
             if a["session"] is not session:
                 return
             channel = a["turn"]
+            self._count(a["stats"], kind, text)
             if kind == "ready":
                 a["status"] = "running"
             elif kind in ("result", "idle", "error"):
@@ -190,6 +213,32 @@ class AgentRuntime:
         if kind in ("ready", "result", "idle", "error"):
             self.on_event(agent, "state", "", channel)
             self._pump(agent)
+
+    @staticmethod
+    def _count(st, kind, data):
+        now = time.time()
+        st["last_active"] = now
+        if kind == "meta":
+            st.update({k: v for k, v in data.items() if v})
+        elif kind == "usage":
+            if data.get("add"):
+                st["tokens_in"] += data.get("input") or 0
+                st["tokens_out"] += data.get("output") or 0
+                st["cost_usd"] += data.get("cost_usd") or 0
+            else:
+                st.update(tokens_in=data.get("input") or 0, tokens_out=data.get("output") or 0,
+                          context=data.get("context"), window=data.get("window"))
+        elif kind == "limits":
+            st["limits"] = data or st["limits"]
+        elif kind == "step":
+            st["steps"] += 1
+        elif kind in ("result", "idle", "error"):
+            st["turns"] += 1
+            st["errors"] += kind == "error"
+            if st["busy_since"]:
+                st["last_turn_secs"] = round(now - st["busy_since"], 1)
+                st["work_secs"] += now - st["busy_since"]
+                st["busy_since"] = None
 
     def _exit(self, agent, session, detail):
         with self.lock:
@@ -200,6 +249,26 @@ class AgentRuntime:
             a.update(session=None, token=None, busy=False, status="idle", queue=[], turn=None)
         self.on_event(agent, "exit", detail, channel)
         self.on_event(agent, "state", "", None)
+
+    def git_summary(self, agent, base="master"):
+        """The agent's branch compared with `base`, for its profile card. Empty if no worktree."""
+        path = self.agents[agent]["path"]
+        if not (path / ".git").exists():
+            return {}
+
+        def git(*args):
+            r = subprocess.run(["git", "-C", str(path), *args], capture_output=True,
+                               encoding="utf-8", errors="replace", timeout=5)
+            return r.stdout.strip() if r.returncode == 0 else ""
+
+        counts = git("rev-list", "--left-right", "--count", f"{base}...HEAD").split()
+        last = git("log", "-1", "--format=%s%x1f%cr").split("\x1f")
+        return {"base": base,
+                "behind": int(counts[0]) if len(counts) == 2 else None,
+                "ahead": int(counts[1]) if len(counts) == 2 else None,
+                "changed": len([l for l in git("status", "--porcelain").splitlines() if l.strip()]),
+                "last_commit": last[0] if last[0] else None,
+                "last_commit_age": last[1] if len(last) > 1 else None}
 
     # ------------------------------------------------------------- environment
 

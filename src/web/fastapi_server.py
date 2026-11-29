@@ -80,6 +80,10 @@ def create_app(service):
     def state():
         return service.state()
 
+    @app.get("/api/members/{member_id}/profile")
+    def profile(member_id: str):
+        return call(service.profile, member_id)
+
     @app.get("/api/events")
     async def events(request: Request, since: int = 0):
         cursor = int(request.headers.get("last-event-id") or since or 0)

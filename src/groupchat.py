@@ -773,6 +773,35 @@ class ChatService:
         RUNTIME.interrupt(agent, "dm")
         HUB.notice("Stopped.", f"dm:{agent}")
 
+    def profile(self, member_id):
+        """Everything the member's hover card shows: identity, session telemetry, branch, room."""
+        if member_id not in MEMBERS:
+            raise KeyError("unknown member")
+        m = MEMBERS[member_id]
+        card = next(x for x in HUB.members_public() if x["id"] == member_id)
+        with HUB.cond:
+            room = [x for x in HUB.messages if in_room(x)]
+        posts = [x for x in room if x["author"] == member_id]
+        card["room"] = {"posts": len(posts), "last_post": posts[-1]["ts"] if posts else None}
+        if is_agent(member_id):
+            card["connection"] = {"claude": "Claude Code CLI", "codex": "Codex CLI (app-server)"}[m["kind"]]
+            card["billing"] = "your subscription"
+            card["stats"] = RUNTIME.stats(member_id)
+            card["git"] = RUNTIME.git_summary(member_id, CFG["agents"].get("base_branch", "master"))
+            card["room"]["unread"] = sum(1 for x in room if x["seq"] > LAST_SEEN.get(member_id, 0)
+                                         and x["author"] != member_id)
+            card["room"]["notify"] = CFG["agents"].get("room_notify", "wake")
+            with HUB.cond:
+                card["inbox"] = sum(1 for x in HUB.messages
+                                    if x.get("channel") == f"dm:{member_id}" and x["kind"] == "message")
+        else:
+            card["connection"] = f"Ollama at {CFG['ollama_url']}"
+            card["billing"] = "local, free"
+            card["stats"] = {"model": m.get("model", CFG["ollama_model"])}
+            secs = [x["secs"] for x in posts if x.get("secs")]
+            card["room"]["avg_reply_secs"] = round(sum(secs) / len(secs), 1) if secs else None
+        return card
+
     def end_agents(self):
         RUNTIME.close_all()
         HUB.notice("Agent sessions ended. Their worktrees and branches are kept.")

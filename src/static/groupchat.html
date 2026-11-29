@@ -29,6 +29,31 @@
           white-space: pre-wrap; overflow-wrap: anywhere; }
   .step::before { content: "› "; color: var(--faint); }
   .hidden { display: none !important; }
+
+  [data-profile] { cursor: pointer; }
+  #profile { position: fixed; z-index: 20; width: 320px; max-height: calc(100vh - 16px); overflow-y: auto;
+             background: #232428; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.5); font-size: 13px; }
+  #profile .banner { height: 60px; border-radius: 8px 8px 0 0; }
+  #profile .head { padding: 0 16px; margin-top: -36px; }
+  #profile .big { width: 80px; height: 80px; border-radius: 50%; display: grid; place-items: center; position: relative;
+                  font-size: 32px; font-weight: 700; color: #fff; border: 6px solid #232428; }
+  #profile .big .status-dot { width: 20px; height: 20px; border-color: #232428; right: 0; bottom: 0; }
+  #profile .card { background: #111214; border-radius: 8px; margin: 10px 12px 12px; padding: 12px; }
+  #profile .pname { font-size: 20px; font-weight: 700; }
+  #profile .handle { color: var(--muted); }
+  #profile .state { margin-top: 4px; }
+  #profile .via { color: var(--muted); margin-top: 6px; }
+  #profile .role { color: var(--muted); font-style: italic; margin-top: 6px; }
+  #profile h4 { font-size: 11px; text-transform: uppercase; letter-spacing: .03em; color: var(--muted);
+                margin: 12px 0 4px; padding-top: 10px; border-top: 1px solid #2b2d31; }
+  #profile .row { display: flex; justify-content: space-between; gap: 12px; padding: 1px 0; }
+  #profile .row span:first-child { color: var(--muted); flex: none; }
+  #profile .row span:last-child { text-align: right; overflow-wrap: anywhere; }
+  #profile .bar { height: 6px; background: #2b2d31; border-radius: 3px; margin: 2px 0 6px; overflow: hidden; }
+  #profile .bar div { height: 100%; background: var(--online); }
+  #profile .bar.warn div { background: var(--warn); } #profile .bar.hot div { background: #da373c; }
+  #profile .note { color: var(--faint); font-size: 12px; margin-top: 2px; }
+  #profile code { background: var(--bg-3); padding: 0 4px; border-radius: 3px; font-size: 12px; }
   main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   header { height: 48px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 16px;
            border-bottom: 1px solid var(--bg-3); box-shadow: 0 1px 0 rgba(0,0,0,.2); }
@@ -163,6 +188,7 @@
   </div>
   <p class="help" id="modehelp"></p>
 </aside>
+<div id="profile" role="dialog" aria-label="Member profile" hidden></div>
 
 <script>
 const $ = (selector) => document.querySelector(selector);
@@ -246,7 +272,7 @@ function renderMessages(activeMembers) {
     const who = memberById(m.author);
     const first = !prev || prev.author !== m.author || (new Date(m.ts) - new Date(prev.ts)) > 5 * 60e3;
     html += `<div class="msg${first ? " first" : ""}">
-      <div class="avatar" style="background:${esc(who.color)}">${esc(who.name[0])}</div>
+      <div class="avatar" style="background:${esc(who.color)}"${members.some(x => x.id === m.author) ? ` data-profile="${esc(m.author)}"` : ""}>${esc(who.name[0])}</div>
       <div>${first ? `<div class="meta"><span class="name" style="color:${esc(who.color)}">${esc(who.name)}</span>
         <span class="time">${time(m.ts)}${m.secs != null ? ` · ${esc(String(m.secs))}s` : ""}</span></div>` : ""}
         ${destination}
@@ -286,7 +312,7 @@ function renderMembers() {
     const details = (m.agent && m.worktree) || m.role;
     return `<button type="button" class="member${m.enabled ? "" : " muted"}" data-id="${esc(m.id)}"
       title="${esc(details)}">
-      <span class="avatar" style="background:${esc(m.color)}" aria-hidden="true">${esc(m.name[0])}
+      <span class="avatar" style="background:${esc(m.color)}" aria-hidden="true" data-profile="${esc(m.id)}">${esc(m.name[0])}
         <span class="status-dot ${dot}"></span></span>
       <span class="who"><span class="name" style="color:${esc(m.color)}">${esc(m.name)}</span>
         <span class="sub">${esc(memberStatus(m))}</span>
@@ -320,7 +346,7 @@ function renderChannels() {
   html += "<h3>Direct messages</h3>";
   for (const a of agents()) {
     const busy = a.busy ? '<span class="busy">working…</span>' : "";
-    html += chan(a.id, `<span class="avatar" style="background:${esc(a.color)}" aria-hidden="true">${esc(a.name[0])}</span>
+    html += chan(a.id, `<span class="avatar" style="background:${esc(a.color)}" aria-hidden="true" data-profile="${esc(a.id)}">${esc(a.name[0])}</span>
       <span class="label">${esc(a.name)}</span>${busy}
       ${unread.has(`dm:${a.id}`) ? '<span class="unread" title="New messages"></span>' : ""}`,
       view === a.id, ` title="${esc(a.worktree || a.role)}"`);
@@ -528,6 +554,136 @@ $("#members").onclick = (event) => {
   const member = memberById(button.dataset.id);
   runAction("/api/member", { id: member.id, enabled: !member.enabled });
 };
+
+// ---------------------------------------------------------------- profile card (hover an avatar)
+const card = $("#profile");
+let cardFor = null, cardAnchor = null, showTimer, hideTimer, cardPoll;
+
+const num = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n ?? 0);
+function dur(secs) {
+  if (secs == null) return "–";
+  secs = Math.round(secs);
+  if (secs < 60) return `${secs}s`;
+  if (secs < 3600) return `${Math.floor(secs / 60)}m ${secs % 60}s`;
+  if (secs < 86400) return `${Math.floor(secs / 3600)}h ${Math.floor(secs % 3600 / 60)}m`;
+  return `${Math.floor(secs / 86400)}d ${Math.floor(secs % 86400 / 3600)}h`;
+}
+const toMs = (t) => typeof t === "number" ? (t < 1e12 ? t * 1000 : t) : Date.parse(t);
+const ago = (t) => t == null ? "–" : dur((Date.now() - toMs(t)) / 1000) + " ago";
+const until = (t) => { const s = (toMs(t) - Date.now()) / 1000; return s > 0 ? "resets in " + dur(s) : "reset"; };
+const row = (label, value) => value == null || value === "" ? "" :
+  `<div class="row"><span>${esc(label)}</span><span>${value}</span></div>`;
+
+function profileHtml(p) {
+  const st = p.stats || {}, git = p.git || {}, room = p.room || {};
+  let dot = p.status === "online" ? "online" : (p.status === "checking" || p.status === "not signed in") ? "warn" : "";
+  let html = `<div class="banner" style="background:${esc(p.color)}"></div>
+    <div class="head"><div class="big" style="background:${esc(p.color)}">${esc(p.name[0])}<span class="status-dot ${dot}"></span></div></div>
+    <div class="card"><div class="pname">${esc(p.name)}</div><div class="handle">@${esc(p.id)}</div>
+    <div class="state">${esc(memberStatus(p))}</div>
+    <div class="via">${esc(p.connection)} · ${esc(p.billing)}</div>
+    <div class="role">${esc(p.role)}</div>`;
+  if (p.agent) {
+    const running = p.session !== "idle";
+    html += `<h4>Session${p.stats.sessions > 1 ? ` #${p.stats.sessions}` : ""}</h4>`;
+    html += row("State", running ? `${esc(p.session)}${st.uptime_secs != null ? ` · up ${dur(st.uptime_secs)}` : ""}` : "not started");
+    html += row("Model", st.model ? `<code>${esc(st.model)}</code>${st.effort ? ` · ${esc(st.effort)}` : ""}` : null);
+    html += row("CLI", st.version ? esc(st.version) : null);
+    if (running || st.turns) {
+      html += row("Turns", `${st.turns} · ${st.steps} tool steps${st.errors ? ` · ${st.errors} errors` : ""}`);
+      html += row(p.busy ? "Working for" : "Last turn", p.busy ? dur(st.busy_secs) : st.last_turn_secs != null ? dur(st.last_turn_secs) : null);
+      html += row("Total work", st.work_secs ? dur(st.work_secs) : null);
+      html += row("Last active", st.last_active ? ago(st.last_active) : null);
+      html += row("Queued", st.queued ? String(st.queued) : null);
+      html += `<h4>Usage this session</h4>`;
+      html += row("Tokens", `${num(st.tokens_in)} in · ${num(st.tokens_out)} out`);
+      if (st.window && st.context != null) {
+        const pct = Math.round(st.context / st.window * 100);
+        html += row("Context", `${num(st.context)} / ${num(st.window)} (${pct}%)`);
+        html += `<div class="bar${pct > 85 ? " hot" : pct > 60 ? " warn" : ""}"><div style="width:${Math.min(pct, 100)}%"></div></div>`;
+      }
+      if (st.cost_usd) html += row("API-equivalent", `$${st.cost_usd.toFixed(2)}`) + `<div class="note">Not billed: it runs on your subscription.</div>`;
+    }
+    if (st.limits && st.limits.length) {
+      html += `<h4>Subscription limits</h4>`;
+      for (const w of st.limits) {
+        const pct = typeof w.used_percent === "number" ? w.used_percent : null;
+        html += row(w.name, `${pct != null ? pct + "% used" : esc(w.status || "")}${w.resets_at ? " · " + until(w.resets_at) : ""}`);
+        if (pct != null) html += `<div class="bar${pct > 85 ? " hot" : pct > 60 ? " warn" : ""}"><div style="width:${Math.min(pct, 100)}%"></div></div>`;
+      }
+    }
+    html += `<h4>Branch</h4>`;
+    if (git.base) {
+      html += row("Branch", `<code>${esc(p.branch)}</code>`);
+      html += row(`vs ${git.base}`, `${git.ahead ?? "?"} ahead · ${git.behind ?? "?"} behind`);
+      html += row("Uncommitted", `${git.changed} file${git.changed === 1 ? "" : "s"}`);
+      html += row("Last commit", git.last_commit ? `${esc(git.last_commit)}${git.last_commit_age ? ` <span class="note">(${esc(git.last_commit_age)})</span>` : ""}` : null);
+    } else {
+      html += `<div class="note">No worktree yet: it's made on the first message.</div>`;
+    }
+    html += `<h4>Room and inbox</h4>`;
+    html += row("Room posts", `${room.posts}${room.last_post ? ` · last ${ago(room.last_post)}` : ""}`);
+    html += row("Unread in room", String(room.unread ?? 0));
+    html += row("Inbox messages", String(p.inbox ?? 0));
+    html += row("Notifications", esc(room.notify));
+  } else {
+    html += `<h4>Model</h4>` + row("Model", `<code>${esc(st.model || "?")}</code>`);
+    html += `<h4>Room</h4>` + row("Posts", `${room.posts}${room.last_post ? ` · last ${ago(room.last_post)}` : ""}`);
+    html += row("Avg reply", room.avg_reply_secs != null ? `${room.avg_reply_secs}s` : null);
+  }
+  return html + "</div>";
+}
+
+function placeCard() {
+  if (!cardAnchor || !document.body.contains(cardAnchor)) return;
+  const r = cardAnchor.getBoundingClientRect(), w = card.offsetWidth, h = card.offsetHeight;
+  let left = r.right + 10;
+  if (left + w > innerWidth - 8) left = r.left - w - 10;
+  card.style.left = Math.max(8, left) + "px";
+  card.style.top = Math.max(8, Math.min(r.top - 20, innerHeight - h - 8)) + "px";
+}
+
+async function loadCard() {
+  const id = cardFor;
+  try {
+    const response = await fetch(`/api/members/${encodeURIComponent(id)}/profile`, { cache: "no-store" });
+    if (!response.ok || cardFor !== id) return;
+    card.innerHTML = profileHtml(await response.json());
+    card.hidden = false;
+    placeCard();
+  } catch {}
+}
+
+function showCard(anchor) {
+  clearTimeout(hideTimer);
+  if (cardFor === anchor.dataset.profile && !card.hidden) return;
+  cardFor = anchor.dataset.profile;
+  cardAnchor = anchor;
+  clearInterval(cardPoll);
+  loadCard();
+  cardPoll = setInterval(loadCard, 3000);  // live uptime, tokens and steps while it's open
+}
+
+function hideCard() {
+  cardFor = cardAnchor = null;
+  clearInterval(cardPoll);
+  card.hidden = true;
+}
+
+document.addEventListener("mouseover", (event) => {
+  const anchor = event.target.closest("[data-profile]");
+  if (anchor) {
+    clearTimeout(hideTimer);
+    clearTimeout(showTimer);
+    showTimer = setTimeout(() => showCard(anchor), 250);
+  } else if (card.contains(event.target)) {
+    clearTimeout(hideTimer);
+  } else {
+    clearTimeout(showTimer);
+    if (cardFor) { clearTimeout(hideTimer); hideTimer = setTimeout(hideCard, 200); }
+  }
+});
+document.addEventListener("keydown", (event) => { if (event.key === "Escape") hideCard(); });
 
 start();
 </script>

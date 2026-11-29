@@ -6,6 +6,10 @@ Each class wraps one official CLI process and reports events to `on_event(kind, 
   text     Claude's text between tool calls (its last one repeats as the result)
   step     a one-line summary of a tool call ("ran `npm test` (exit 0)")
   result   Claude's final reply for a turn
+  meta     dict: model and CLI details, once the session is up
+  usage    dict: tokens used, {"input", "output"} plus "add": True when they are per turn
+           (Claude, with "cost_usd") or totals for the session (Codex, with "context"/"window")
+  limits   dict: the subscription's rate-limit windows, as the CLI reports them
   idle     Codex finished a turn
   error    the turn failed
 `deliver(text)` sends a message in, `interrupt()` stops the current turn, `close()` ends it.
@@ -34,6 +38,27 @@ def claude_step(name, args):
     if name.startswith("mcp__"):
         return "used " + name.removeprefix("mcp__").replace("__", ".")
     return name
+
+
+def claude_limits(info):
+    """Claude Code's rate_limit_event, as a list of windows like Codex's."""
+    used = info.get("utilization")
+    return [{"name": str(info.get("rateLimitType") or "limit").replace("_", " "),
+             "used_percent": round(used * 100) if isinstance(used, (int, float)) and used <= 1 else used,
+             "status": info.get("status"), "resets_at": info.get("resetsAt")}]
+
+
+def codex_limits(snapshot):
+    windows = []
+    for key in ("primary", "secondary"):
+        w = snapshot.get(key) or {}
+        if w.get("usedPercent") is None:
+            continue
+        mins = w.get("windowDurationMins")
+        name = (f"{mins // 60} h" if mins and mins < 1440 else f"{mins // 1440} d" if mins else key)
+        windows.append({"name": name + " window", "used_percent": round(w["usedPercent"]),
+                        "resets_at": w.get("resetsAt")})
+    return windows
 
 
 def codex_step(item):
@@ -151,7 +176,11 @@ class ClaudeSession(Session):
 
     def handle(self, packet):
         if packet.get("type") == "system" and packet.get("subtype") == "init":
+            self.on_event("meta", {"model": packet.get("model"),
+                                   "version": packet.get("claude_code_version")})
             self.on_event("ready", "")
+        if packet.get("type") == "rate_limit_event" and packet.get("rate_limit_info"):
+            self.on_event("limits", claude_limits(packet["rate_limit_info"]))
         if packet.get("type") == "assistant" and not packet.get("parent_tool_use_id"):
             for block in (packet.get("message") or {}).get("content") or []:
                 if block.get("type") == "text" and block.get("text", "").strip():
@@ -160,6 +189,13 @@ class ClaudeSession(Session):
                     self.on_event("step", claude_step(block.get("name", "tool"), block.get("input")))
         if packet.get("type") != "result":
             return
+        usage = packet.get("usage") or {}
+        self.on_event("usage", {
+            "add": True, "output": usage.get("output_tokens", 0),
+            "input": sum(usage.get(k, 0) or 0 for k in (
+                "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")),
+            "cost_usd": packet.get("total_cost_usd") or 0,
+        })
         if self.interrupted:
             self.interrupted = False
             self.on_event("idle", "")
@@ -248,6 +284,15 @@ class CodexSession(Session):
                 else:
                     event = ("idle", "")
                 self.advance()
+            elif method == "thread/tokenUsage/updated":
+                usage = packet["params"].get("tokenUsage") or {}
+                total, last = usage.get("total") or {}, usage.get("last") or {}
+                event = ("usage", {"input": total.get("inputTokens", 0),
+                                   "output": total.get("outputTokens", 0),
+                                   "context": last.get("totalTokens"),
+                                   "window": usage.get("modelContextWindow")})
+            elif method == "account/rateLimits/updated":
+                event = ("limits", codex_limits(packet["params"].get("rateLimits") or {}))
             elif method == "item/completed":
                 item = packet["params"]["item"]
                 if item.get("type") == "agentMessage":
@@ -288,6 +333,8 @@ class CodexSession(Session):
             })
         elif method == "thread/start":
             self.thread_id = result["thread"]["id"]
+            self.on_event("meta", {"model": result.get("model"),
+                                   "effort": result.get("reasoningEffort")})
             self.advance()
             return ("ready", "")
         elif method == "turn/start":
