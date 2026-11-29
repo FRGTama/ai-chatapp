@@ -29,6 +29,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from routers import build_router
+
 HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
 STATIC = HERE / "static"
@@ -40,6 +42,9 @@ DEFAULTS = {
     "port": 8765,
     "max_ai_replies_per_message": 4,
     "history_messages": 30,
+    # Who a message naming members (without @) is addressed to. Routers are tried in order;
+    # see routers.py. Options: laya_url, laya_threshold, rules_head_words, timeout.
+    "router": {"chain": ["ollama", "rules"]},
     "members": [
         {"id": "claude", "name": "Claude", "kind": "claude", "color": "#d97757",
          "aliases": ["claude"],
@@ -67,6 +72,9 @@ def load_config():
 
 CFG = load_config()
 MEMBERS = {m["id"]: {**m, "enabled": m.get("enabled", True), "status": "checking"} for m in CFG["members"]}
+# Router chain from config (see routers.py); each falls back to the next, ending on "rules".
+ROUTER = build_router({"ollama_url": CFG["ollama_url"], "ollama_model": CFG["ollama_model"],
+                       **CFG.get("router", {})})
 
 
 # -------------------------------------------------------------------- state
@@ -82,6 +90,8 @@ class Hub:
         self.jobs = queue.Queue()
         self.stop_flag = threading.Event()
         self.mode = CFG.get("mode", "moderated")  # "moderated" or "free"
+        self.thread_with = None  # member the user is currently talking to one-on-one
+        self.last_router = None  # which router made the last addressing decision
         self.log_lock = threading.Lock()
         DATA.mkdir(exist_ok=True)
         if LOG.exists():
@@ -123,6 +133,7 @@ class Hub:
     def reset(self):
         with self.cond:
             self.messages = []
+        self.thread_with = None
         LOG.unlink(missing_ok=True)
         self.emit({"type": "reset"})
 
@@ -219,13 +230,26 @@ FREE_RULES = (
 )
 
 
+CAPABILITIES = {
+    "claude": "You reach this chat through the Claude Code CLI with ALL tools disabled: you run on "
+              "Anthropic's servers and in this chat you cannot run code, read or write files, or "
+              "browse. You can only write messages (including code in a message).",
+    "codex": "You reach this chat through the OpenAI Codex CLI in a read-only sandbox, started in an "
+             "empty temporary folder on the user's Windows laptop: your model runs on OpenAI's "
+             "servers, and in this chat you cannot change files or install anything.",
+    "ollama": "You run locally on the user's laptop through Ollama (localhost:11434) and have no "
+              "tools: you can only write messages.",
+}
+
+
 def system_prompt(m, free=False):
     others = ", ".join(f"{o['name']} (@{o['id']}, {o['role'].split(':')[0]})"
                        for o in MEMBERS.values() if o["id"] != m["id"])
     return (
         f"You are {m['name']}, one member of a friendly group chat. The other members are the "
         f"human user (shown as '{HUMAN_LABEL}') and these AIs: {others}.\n"
-        f"Your role: you are {m['role']}\n\n"
+        f"Your role: you are {m['role']}\n"
+        f"Your setup (be accurate if asked): {CAPABILITIES.get(m['kind'], '')}\n\n"
         "Rules:\n"
         "- Every message is wrapped as <message from=\"...\">, and the from attribute is the TRUE "
         "sender. Credit ideas and questions only to that sender: if the human asked something, "
@@ -241,6 +265,8 @@ def system_prompt(m, free=False):
         "- Never write messages for other members and don't start with your own name. Reply with "
         "just your message text - don't wrap it in <message> tags.\n"
         "- Reply in the language the user writes in.\n"
+        "- If the human's latest message is clearly meant for another member (they named them, "
+        "or they're in the middle of a one-on-one with them), reply PASS unless you're asked.\n"
         "- If you have nothing useful to add, reply with exactly: PASS"
         + (FREE_RULES if free else "")
     )
@@ -402,10 +428,72 @@ def followups(mid, reply, turn):
             turn.append(other)
 
 
+# ------------------------------------------------------- who is being addressed
+
+GROUP_WORDS = re.compile(r"\b(everyone|everybody|y'?all|you all|all of you|you guys|guys|anyone|"
+                         r"anybody|each of you|both of you|the rest of you|others)\b", re.I)
+
+
+def named_members(text):
+    """Members named in plain text (no @), e.g. 'hey chatgpt' or "qwen's idea"."""
+    lower = text.lower()
+    found = []
+    for mid, m in MEMBERS.items():
+        names = {mid, m["name"].lower(), *m.get("aliases", [])}
+        if any(re.search(rf"(?<![@\w]){re.escape(n)}\b", lower) for n in names):
+            found.append(mid)
+    return found
+
+
+def last_ai_author():
+    for m in reversed(chat_messages()[:-1]):  # skip the user's message just posted
+        if m["author"] == "you":
+            continue
+        return m["author"]
+    return None
+
+
+def ask_router(text, names):
+    """Which named members is the human talking TO (vs. about)? Uses the swappable router chain
+    from routers.py. Returns (member ids, name of the router that decided)."""
+    recent = [(sender_label(m["author"]), m["text"]) for m in chat_messages()[-8:-1]]
+    labels = {mid: MEMBERS[mid]["name"] for mid in MEMBERS}
+    return ROUTER.decide(text, names, recent, labels)
+
+
+def resolve_addressees(text):
+    """Who should answer this message? Returns (member ids or None for 'open', reason)."""
+    explicit = mentions(text)
+    if explicit:
+        HUB.thread_with = explicit[0] if len(explicit) == 1 else None
+        return explicit, "mentioned"
+    if GROUP_WORDS.search(text):
+        HUB.thread_with = None
+        return None, "group"
+    names = named_members(text)
+    if names:
+        addressed, HUB.last_router = ask_router(text, names)
+        if addressed:
+            HUB.thread_with = addressed[0] if len(addressed) == 1 else None
+            return addressed, "named"
+        HUB.thread_with = None
+        return None, "about"
+    # No names at all: if you're mid-conversation with one member, keep talking to them.
+    if HUB.thread_with and HUB.thread_with == last_ai_author() and available(HUB.thread_with):
+        return [HUB.thread_with], "thread"
+    HUB.thread_with = None
+    return None, "open"
+
+
 def handle_user_message(text):
     HUB.stop_flag.clear()
     replies, limit = 0, CFG["max_ai_replies_per_message"]
-    turn = [mid for mid in mentions(text) if MEMBERS[mid]["enabled"]]
+    targets, why = resolve_addressees(text)
+    turn = [mid for mid in (targets or []) if MEMBERS[mid]["enabled"]]
+    if why in ("named", "thread") and turn:
+        names = " and ".join(MEMBERS[mid]["name"] for mid in turn)
+        note = " (continuing your conversation)" if why == "thread" else f" · routed by {HUB.last_router}"
+        HUB.post("system", f"to {names}{note}", "notice")
 
     if not turn and HUB.mode == "free":
         # Free-for-all: everyone sees the message at once and decides alone whether to reply.

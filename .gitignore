@@ -6,6 +6,9 @@ __pycache__/
 *.pyc
 .venv/
 
+# Exported model files (rebuild with src/laya_export_onnx.py)
+models/
+
 # Local secrets (for later phases: API tokens, OAuth files)
 .env
 credentials*.json

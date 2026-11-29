@@ -25,10 +25,30 @@ Then open http://127.0.0.1:8765.
   - **Moderated:** the local model picks one AI to answer.
   - **Free-for-all:** every AI sees your message at once and replies only if it has something to add (otherwise it quietly passes). This uses more of your subscription limits.
 
+  Addressing also works without @:
+  - **Naming someone** ("hey chatgpt…", "claude, what do you think of qwen's idea?") goes to the person you're talking *to*, not everyone you mention. A swappable **router** decides this (see below).
+  - **Follow-ups:** once you're in a one-on-one, a follow-up with no names stays with that member while they're the last AI to speak.
+  - **Words like "everyone" or "you all"** open the question to the whole room.
+
   An AI that @mentions another *and asks a question* pulls them in. At most `max_ai_replies_per_message` AI replies (default 4) follow each of your messages. To start in free-for-all, set `"mode": "free"` in the `groupchat` section of `config.json`.
 - **Controls:** click a member to mute them. **Stop** interrupts the AIs. A typing bubble shows each AI that is preparing an answer.
 - **Settings:** an optional `"groupchat"` section in `config.json` overrides members, roles, port and limits (see `DEFAULTS` in `groupchat.py`).
 - **Privacy:** everything in this chat is sent to Anthropic and OpenAI. The log is saved in `data/groupchat.jsonl`.
+
+### Routers (swappable)
+`routers.py` holds interchangeable routers with one interface, tried in the order given by `groupchat.router.chain` in `config.json`. If one fails or is offline, the next is used, and the chain always ends on `rules`.
+
+| Router | What it is | Needs |
+|---|---|---|
+| `laya` | Laya typed-decision classifier (ModernBERT, 0.4B). `laya_mode: "choice"` asks "who is the human talking to?" once (picks one member or nobody); `"noul"` asks yes/no per member | `laya_server.py` running (below); about 0.7 GB RAM with ONNX 8-bit (2 GB with PyTorch) |
+| `ollama` | The local chat model with a fixed JSON answer, temperature 0 | Ollama |
+| `rules` | A name in the first few words counts as addressing | Nothing |
+
+Laya runs as its own small service in the project's `.venv` (it needs PyTorch), so the chat server stays dependency-free:
+```
+.venv\Scripts\python src\laya_server.py
+```
+It listens on http://127.0.0.1:8766. By default it runs the 8-bit ONNX model from `models/`. Build that once with `.venv\Scripts\python src\laya_export_onnx.py`; until then it falls back to PyTorch. `LAYA_BACKEND=torch` (with `LAYA_DEVICE=cpu|cuda`) forces PyTorch, and `LAYA_ONNX=path` picks another .onnx file. When it isn't running, routing falls back to `ollama`. The note under your message shows which router decided ("routed by laya").
 
 ## Commands
 | Command | What it does |
