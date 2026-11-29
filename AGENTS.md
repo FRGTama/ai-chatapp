@@ -23,7 +23,7 @@ A personal, **local-first AI assistant** built by a university student on modest
 | **Ubuntu box** (desktop, always on) | Ryzen 5 3400G (no dedicated GPU, Vega 11 integrated), 16 GB DDR4-2400 (mismatched sticks), 224 GB SATA SSD, Docker and Tailscale installed | Planned always-on automation host. Too slow at reading prompts on the CPU for agent work |
 
 - **Ollama** 0.40.x at `localhost:11434`. Models: `qwen3.5:4b` (main), `gemma4:26b` (17 GB, **cannot load**: out of memory; safe to delete).
-- **Python:** `agent.py` and the chat logic in `groupchat.py` use **only the standard library** (any Python 3.13); the group chat still runs from `.venv` because its web layer is FastAPI. Everything else lives in **`.venv`** (created from miniconda Python 3.13.5): `fastapi` 0.165 + `uvicorn` 0.55 (the chat's web layer), `laya` 0.5.6, CPU `torch` 2.15, `onnx`, `onnxruntime`, `onnxscript`.
+- **Python:** `agent.py` and the chat logic in `groupchat.py` use **only the standard library** (any Python 3.13); the group chat still runs from `.venv` because its web layer is FastAPI. Everything else lives in **`.venv`** (created from miniconda Python 3.13.5): `fastapi` 0.165 + `uvicorn` 0.55 (the chat's web layer), `mcp` 1.30 + `watchfiles` 1.3 (coding room and `--reload`), `laya` 0.5.6, CPU `torch` 2.15, `onnx`, `onnxruntime`, `onnxscript`.
 - **CLIs:** `claude` (Claude Code 2.1.x) and `codex` (codex-cli 0.172), both installed through npm and signed in. Check with `claude auth status` and `codex login status`.
 
 ## Repository layout
@@ -149,6 +149,12 @@ The chat server does **not** start Laya itself. If Laya isn't running, routing f
   3. Free-for-all mode, typing bubbles and sender tags.
   4. Addressee routing, with the swappable routers and the Laya ONNX service.
   5. The FastAPI backend: the chat engine split from the web layer, which is now FastAPI only (the standard-library server was removed).
+  6. The coding room (#coding-room): Claude and Codex as persistent coding sessions, each in its own Git worktree, messaging each other through MCP tools. Built in a Codex session; checked with a two-way smoke test (no file edits).
+- **Coding room known issues:**
+  - Codex's app-server asks for approval before MCP tool calls and the adapter rejects all approval requests, so the two room tools are pre-approved with `mcp_servers.coding_room.tools.<tool>.approval_mode="approve"`. Keep that list to the room's own tools.
+  - Ctrl+C doesn't stop the server while a page is open (the live-update connection keeps uvicorn waiting). Close the tab or the terminal instead.
+  - A second server on another port (`--port`) shares `data/groupchat.jsonl` with the main one.
+  - The coding room is wired directly into `groupchat.py` and the FastAPI layer instead of being a swappable part. It can only be turned off with `groupchat.coding_room.enabled: false`.
 - **Not yet verified:** that the 8-bit ONNX Laya answers like the PyTorch version.
 
 ## Future plans (agreed or proposed, roughly in priority order)
