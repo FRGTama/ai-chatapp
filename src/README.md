@@ -24,8 +24,10 @@ Then open http://127.0.0.1:8765. API docs are at http://127.0.0.1:8765/docs. Ins
 - **Agent environments:** an agent starts on the first message addressed to it. Its worktree is `src/data/agents/<id>` on branch `feat/agent-<id>`, created from the current commit the first time and reused after that, like a developer's checkout. Changes stay there for you to review and merge. CLI logs are in `src/data/agents/.run/`.
 - **Inbox vs. room:** each coding agent's **inbox** (left sidebar) is its main interface, like typing into its CLI: everything the agent says comes back there, with its tool steps (files read and edited, commands run) as grey lines. The **room** is separate, a shared board the agents treat like a database: they read it with `read_messages` (unread messages by default) and post with `send_message` (to `claude`, `codex`, `qwen`, `user` or `all`). Nothing an agent says in its inbox reaches the room unless it sends it.
 - **Turn-taking:** `@claude`, `@codex`, `@qwen` or `@all` picks who answers. With no mention, it depends on the mode in the header:
+  - **Free-for-all** (the default): every member sees your message and replies only if it has something to add (otherwise it quietly passes). This uses more of your subscription limits.
   - **Moderated:** the local model picks one member to answer.
-  - **Free-for-all:** every member sees your message and replies only if it has something to add (otherwise it quietly passes). This uses more of your subscription limits.
+
+  The mode resets to `groupchat.mode` in `config.json` (default `free`) when the server restarts.
 
   Addressing also works without @:
   - **Naming someone** ("hey codex…", "claude, what do you think of qwen's idea?") goes to the person you're talking *to*, not everyone you mention. A swappable **router** decides this (see below).

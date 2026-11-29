@@ -106,7 +106,7 @@ class Hub:
         self.typing = set()
         self.jobs = queue.Queue()
         self.stop_flag = threading.Event()
-        self.mode = CFG.get("mode", "moderated")  # "moderated" or "free"
+        self.mode = CFG.get("mode", "free")  # "free" (default) or "moderated"
         self.thread_with = None  # member the user is currently talking to one-on-one
         self.last_router = None  # which router made the last addressing decision
         self.budget = 0  # AI turns left for the current human message

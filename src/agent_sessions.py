@@ -41,11 +41,18 @@ def claude_step(name, args):
 
 
 def claude_limits(info):
-    """Claude Code's rate_limit_event, as a list of windows like Codex's."""
-    used = info.get("utilization")
-    return [{"name": str(info.get("rateLimitType") or "limit").replace("_", " "),
-             "used_percent": round(used * 100) if isinstance(used, (int, float)) and used <= 1 else used,
-             "status": info.get("status"), "resets_at": info.get("resetsAt")}]
+    """Claude Code's rate_limit_event, as a list of windows like Codex's. The per-window usage
+    is in unifiedWindows ({"five_hour": {"utilization": 0.56, "resetsAt", "status"}, ...})."""
+    names = {"five_hour": "5 h window", "seven_day": "7 d window"}
+    windows = info.get("unifiedWindows") or {
+        info.get("rateLimitType") or "limit": {k: info.get(k) for k in ("utilization", "resetsAt", "status")}}
+    out = []
+    for key, w in windows.items():
+        used = (w or {}).get("utilization")
+        out.append({"name": names.get(key, str(key).replace("_", " ")),
+                    "used_percent": round(used * 100) if isinstance(used, (int, float)) else None,
+                    "status": w.get("status"), "resets_at": w.get("resetsAt")})
+    return out
 
 
 def codex_limits(snapshot):
