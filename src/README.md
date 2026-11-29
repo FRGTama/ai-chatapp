@@ -74,10 +74,10 @@ same shell to check the CLI sign-ins.
 
 1. Open **#coding-room** and select **Start sessions**.
 2. Enter a feature brief for each agent. The server creates two `feat/coding-?`
-   branches and worktrees from the app checkout?s committed HEAD.
+   branches and worktrees from the app checkout's committed HEAD.
 3. Use the recipient picker for follow-ups. Agents use the `coding_room` MCP
    tools to message each other or address a question to you. The room shows
-   messages and each agent?s branch. Hover over an agent for its worktree path.
+   messages and each agent's branch. Hover over an agent for its worktree path.
 4. **Stop** closes the sessions. Review changes in
    `src/data/coding-worktrees/<run>/claude` and `src/data/coding-worktrees/<run>/codex`.
    The prototype leaves changes in each worktree for you to review and integrate.

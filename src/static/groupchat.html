@@ -198,10 +198,10 @@
       <h2 id="start-heading">Start coding sessions</h2>
       <p>Claude and Codex each get a new Git worktree from the current commit.</p>
     </div>
-    <label for="claude-brief">Claude?s feature
+    <label for="claude-brief">Claude's feature
       <textarea id="claude-brief" required maxlength="12000"></textarea>
     </label>
-    <label for="codex-brief">Codex?s feature
+    <label for="codex-brief">Codex's feature
       <textarea id="codex-brief" required maxlength="12000"></textarea>
     </label>
     <div id="start-error" role="alert" hidden></div>
@@ -360,7 +360,7 @@ function renderChannel() {
   $("#recipient").disabled = isCoding && coding.phase !== "running";
   input.disabled = isCoding && coding.phase !== "running";
   input.placeholder = input.disabled ? "Start coding sessions to send messages" : `Message #${name}`;
-  $("#composer-hint").innerHTML = isCoding ? "Enter to send ? Shift+Enter for a new line" : loungeHint;
+  $("#composer-hint").innerHTML = isCoding ? "Enter to send · Shift+Enter for a new line" : loungeHint;
   if (isCoding) {
     $("#modehelp").textContent = "Hover over an agent to see its worktree path.";
   } else {
