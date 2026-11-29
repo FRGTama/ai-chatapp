@@ -3,22 +3,37 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI group chat</title>
+<title>Team room</title>
 <style>
   :root {
     --bg: #313338; --bg-2: #2b2d31; --bg-3: #1e1f22; --hover: #2e3035;
-    --text: #dbdee1; --muted: #949ba4; --faint: #6d6f78; --accent: #5865f2;
+    --text: #dbdee1; --muted: #949ba4; --faint: #6d6f78;
     --online: #23a55a; --warn: #f0b232; --off: #80848e; --mention: rgba(88,101,242,.3);
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body { background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, "Segoe UI", sans-serif;
-         display: grid; grid-template-columns: 200px minmax(0, 1fr) 240px; }
-  main { display: flex; flex-direction: column; min-width: 0; height: 100vh; }
+         display: grid; grid-template-columns: 220px minmax(0, 1fr) 240px; }
+  nav { background: var(--bg-2); padding: 12px 8px; overflow-y: auto; border-right: 1px solid var(--bg-3); }
+  nav h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .02em; color: var(--muted); margin: 16px 8px 6px; }
+  .chan { display: flex; width: 100%; align-items: center; gap: 8px; padding: 6px 8px; margin-bottom: 2px;
+          background: transparent; color: var(--muted); text-align: left; }
+  .chan:hover { background: var(--hover); color: var(--text); }
+  .chan.on { background: #404249; color: var(--text); }
+  .chan .hash { color: var(--faint); font-size: 18px; width: 20px; text-align: center; }
+  .chan .avatar { flex: none; width: 22px; height: 22px; margin: 0; font-size: 11px; }
+  .chan .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chan .unread { width: 8px; height: 8px; border-radius: 50%; background: var(--text); }
+  .chan .busy { color: var(--muted); font-size: 12px; }
+  .step { color: var(--muted); font: 12.5px/1.5 ui-monospace, Consolas, monospace; padding: 1px 16px 1px 72px;
+          white-space: pre-wrap; overflow-wrap: anywhere; }
+  .step::before { content: "› "; color: var(--faint); }
+  .hidden { display: none !important; }
+  main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   header { height: 48px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 16px;
            border-bottom: 1px solid var(--bg-3); box-shadow: 0 1px 0 rgba(0,0,0,.2); }
   header .hash { color: var(--faint); font-size: 22px; font-weight: 500; }
-  header h1 { font-size: 16px; margin: 0; }
+  header h1 { font-size: 16px; margin: 0; white-space: nowrap; }
   header .topic { color: var(--muted); font-size: 13px; border-left: 1px solid #3f4147; padding-left: 10px;
                   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   header .spacer { flex: 1; }
@@ -27,12 +42,12 @@
   button:hover { filter: brightness(1.12); }
   button.danger { background: #da373c; }
   button.ghost { background: transparent; color: var(--muted); }
-  .modes { display: flex; background: var(--bg-3); border-radius: 6px; padding: 2px; }
+  .modes { display: flex; flex: none; white-space: nowrap; background: var(--bg-3); border-radius: 6px; padding: 2px; }
   .modes button { background: transparent; color: var(--muted); padding: 4px 10px; font-size: 13px; }
   .modes button.on { background: #404249; color: var(--text); }
 
   #log { flex: 1; overflow-y: auto; padding: 16px 0 8px; }
-  .msg { display: grid; grid-template-columns: 56px 1fr; padding: 2px 16px 2px 0; }
+  .msg { display: grid; grid-template-columns: 56px minmax(0, 1fr); padding: 2px 16px 2px 0; }
   .msg:hover { background: var(--hover); }
   .msg.first { margin-top: 14px; }
   .avatar { width: 40px; height: 40px; border-radius: 50%; margin: 2px 0 0 16px; display: grid;
@@ -54,7 +69,7 @@
   .empty h2 { color: var(--text); font-size: 22px; margin: 0 0 6px; }
 
   footer { flex: none; padding: 0 16px 20px; }
-  #typing { height: 22px; font-size: 13px; color: var(--muted); padding-left: 4px; }
+  #typing { min-height: 22px; font-size: 13px; color: var(--muted); padding-left: 4px; }
   #typing b { color: var(--text); }
   .dots span { display: inline-block; width: 5px; height: 5px; margin-right: 2px; border-radius: 50%;
                background: var(--muted); animation: blink 1.2s infinite; }
@@ -69,7 +84,7 @@
   .msg.typing-row .label { color: var(--muted); font-size: 12px; font-style: italic; font-weight: 400; }
   @keyframes bounce { 0%, 60%, 100% { transform: translateY(0); opacity: .4 } 30% { transform: translateY(-4px); opacity: 1 } }
   .composer { display: flex; align-items: flex-end; gap: 8px; background: #383a40; border-radius: 8px; padding: 10px 12px; }
-  textarea { flex: 1; resize: none; background: transparent; border: 0; outline: 0; color: var(--text);
+  textarea { flex: 1; min-width: 0; resize: none; background: transparent; border: 0; outline: 0; color: var(--text);
              font: inherit; max-height: 200px; }
   textarea::placeholder { color: var(--faint); }
   .hint { color: var(--faint); font-size: 12px; margin-top: 6px; }
@@ -77,154 +92,93 @@
   aside { background: var(--bg-2); padding: 16px 8px; overflow-y: auto; }
   aside h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .02em; color: var(--muted);
              margin: 4px 8px 8px; }
-  .member { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 4px; cursor: pointer; }
+  .member { display: flex; width: 100%; align-items: center; gap: 10px; padding: 6px 8px;
+            background: transparent; text-align: left; }
   .member:hover { background: var(--hover); }
   .member.muted { opacity: .45; }
-  .member .avatar { width: 32px; height: 32px; margin: 0; font-size: 14px; position: relative; }
+  .member .avatar { flex: none; width: 32px; height: 32px; margin: 0; font-size: 14px; position: relative; }
   .status-dot { position: absolute; right: -2px; bottom: -2px; width: 12px; height: 12px; border-radius: 50%;
                 border: 3px solid var(--bg-2); background: var(--off); }
   .status-dot.online { background: var(--online); } .status-dot.warn { background: var(--warn); }
   .member .who { min-width: 0; }
-  .member .who div:first-child { font-weight: 500; }
+  .member .who span { display: block; }
+  .member .name { font-weight: 500; }
   .member .sub { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   aside .tools { margin: 16px 8px 0; display: flex; gap: 6px; flex-wrap: wrap; }
   aside .help { color: var(--faint); font-size: 12px; margin: 14px 8px 0; line-height: 1.5; }
 
-  [hidden] { display: none !important; }
-  body.channels-collapsed { grid-template-columns: minmax(0, 1fr) 240px; }
-  body.channels-collapsed main header { padding-left: 53px; }
-  #channel-toggle { position: fixed; z-index: 3; left: 10px; top: 7px; width: 34px; height: 34px;
-                    display: grid; place-items: center; padding: 0; }
-  #channel-toggle:hover { background: #404249; color: var(--text); }
-  .menu-icon { display: grid; gap: 4px; }
-  .menu-icon i { display: block; width: 16px; height: 2px; border-radius: 1px; background: currentColor; }
-  .channels { background: var(--bg-2); border-right: 1px solid var(--bg-3); min-width: 0; }
-  .channels-title { height: 48px; margin: 0 0 10px; padding: 0 14px 0 53px; display: flex;
-                    align-items: center; border-bottom: 1px solid var(--bg-3); font-weight: 650; }
-  .channel-list { display: grid; gap: 3px; padding: 0 8px; }
-  .channel-list button { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left;
-                         color: var(--muted); background: transparent; padding: 7px 9px; }
-  .channel-list button:hover, .channel-list button[aria-current="page"] { background: #404249; color: var(--text); }
-  .channel-list b { color: var(--faint); font-size: 18px; line-height: 1; font-weight: 500; }
-  #coding-start { background: var(--accent); white-space: nowrap; }
-  #recipient, .briefs textarea { color: var(--text); background: var(--bg-3); border: 1px solid #4e5058;
-                                 border-radius: 5px; padding: 5px 8px; font: inherit; }
-  #recipient { flex: none; font-size: 13px; max-width: 96px; }
-  #feedback, #start-error { color: #ffacaa; font-size: 13px; margin: 5px 0; }
+  #feedback { color: #ffacaa; font-size: 13px; margin: 5px 0; }
   .destination { color: var(--muted); font-size: 12px; margin: 0 0 2px; }
   button:disabled { cursor: default; opacity: .55; }
-  input:focus-visible, button:focus-visible, select:focus-visible, textarea:focus-visible {
-    outline: 2px solid #a7b0ff; outline-offset: 2px;
+  button:focus-visible, textarea:focus-visible { outline: 2px solid #a7b0ff; outline-offset: 2px; }
+
+  @media (max-width: 650px) {
+    body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
+    nav { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; border-right: 0; border-bottom: 1px solid var(--bg-3); }
+    nav h3 { display: none; }
+    .chan { width: auto; margin: 0; }
+    aside { max-height: 32vh; border-top: 1px solid var(--bg-3); }
+    #members { display: flex; flex-wrap: wrap; }
+    .member { width: auto; max-width: 100%; }
   }
-  dialog { border: 1px solid #4e5058; border-radius: 10px; color: var(--text); background: var(--bg-2);
-           width: min(490px, calc(100vw - 32px)); padding: 22px; }
-  dialog::backdrop { background: #0009; }
-  dialog h2 { margin: 0 0 6px; font-size: 20px; }
-  dialog p { margin: 0 0 14px; color: var(--muted); }
-  .briefs { display: grid; gap: 12px; }
-  .briefs label { display: grid; gap: 5px; font-weight: 600; }
-  .briefs textarea { min-height: 75px; width: 100%; resize: vertical; }
-  .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
-  .dialog-actions button[type="submit"] { background: var(--accent); }
-  .member.coder { cursor: default; }
-  @media (max-width: 900px) {
-    body { grid-template-columns: 175px minmax(0, 1fr); }
-    body.channels-collapsed { grid-template-columns: minmax(0, 1fr); }
-    aside { display: none; }
-  }
-  @media (max-width: 550px) {
-    body, body.channels-collapsed { grid-template-columns: minmax(0, 1fr); }
-    main header { padding-left: 53px; padding-right: 8px; gap: 6px; }
-    header .topic, header .hash { display: none; }
+  @media (max-width: 420px) {
+    header { padding: 0 8px; gap: 6px; }
+    header .topic { display: none; }
     .modes button { padding: 4px 5px; font-size: 12px; }
-    .channels { position: fixed; z-index: 2; left: 0; top: 0; bottom: 0; width: 172px;
-                box-shadow: 12px 0 32px #0005; }
-    .channels-title { background: var(--bg-2); }
   }
 </style>
 </head>
 <body>
-<button type="button" class="ghost" id="channel-toggle" aria-label="Collapse channels"
-        aria-controls="channels" aria-expanded="true">
-  <span class="menu-icon" aria-hidden="true"><i></i><i></i><i></i></span>
-</button>
-<nav class="channels" id="channels" aria-label="Channels">
-  <div class="channels-title">Channels</div>
-  <div class="channel-list">
-    <button type="button" data-channel="lounge" aria-current="page"><b aria-hidden="true">#</b> ai-lounge</button>
-    <button type="button" data-channel="coding"><b aria-hidden="true">#</b> coding-room</button>
-  </div>
+<nav aria-label="Channels">
+  <div id="channels"></div>
 </nav>
 <main>
   <header>
-    <span class="hash">#</span><h1 id="channel-title">ai-lounge</h1>
-    <span class="topic" id="channel-topic">You, Claude, ChatGPT and a local model in one room</span>
+    <span class="hash" aria-hidden="true" id="title-mark">#</span><h1 id="title">team-room</h1>
+    <span class="topic" id="topic">You, Claude and Codex (coding agents) and Qwen</span>
     <span class="spacer"></span>
-    <div class="modes" id="modes">
-      <button data-mode="moderated" title="With no @mention, the local model picks one AI to answer">Moderated</button>
-      <button data-mode="free" title="With no @mention, every AI sees your message and decides for itself whether to reply">Free-for-all</button>
+    <div class="modes" id="modes" role="group" aria-label="Reply mode">
+      <button type="button" data-mode="moderated" aria-pressed="false">Moderated</button>
+      <button type="button" data-mode="free" aria-pressed="false">Free-for-all</button>
     </div>
-    <button type="button" id="coding-start" hidden>Start sessions</button>
-    <button class="danger" id="stop" title="Stop the AIs replying">Stop</button>
+    <button type="button" class="danger" id="stop" title="Stop the AIs replying">Stop</button>
   </header>
   <div id="log"></div>
   <footer>
     <div id="typing"></div>
     <div class="composer">
-      <select id="recipient" aria-label="Recipient" hidden>
-        <option value="all">Both</option>
-        <option value="claude">Claude</option>
-        <option value="codex">Codex</option>
-      </select>
-      <textarea aria-label="Message" id="input" rows="1" placeholder="Message #ai-lounge" autofocus></textarea>
+      <textarea aria-label="Message" id="input" rows="1" placeholder="Message #team-room" autofocus></textarea>
     </div>
     <div id="feedback" role="status" hidden></div>
-    <div class="hint" id="composer-hint">Enter to send · Shift+Enter for a new line · <b>@claude</b> <b>@chatgpt</b> <b>@qwen</b> or <b>@all</b> to choose who answers</div>
+    <div class="hint" id="hint"></div>
   </footer>
 </main>
 <aside>
   <h3>Members</h3>
   <div id="members"></div>
-  <div class="tools" id="lounge-tools">
-    <button id="refresh" class="ghost">Recheck status</button>
-    <button id="reset" class="ghost">Clear chat</button>
+  <div class="tools">
+    <button type="button" id="refresh" class="ghost">Recheck status</button>
+    <button type="button" id="reset" class="ghost">Clear chat</button>
+    <button type="button" id="end-sessions" class="ghost">End sessions</button>
   </div>
   <p class="help" id="modehelp"></p>
 </aside>
 
-<dialog id="start-dialog" aria-labelledby="start-heading">
-  <form class="briefs" id="briefs">
-    <div>
-      <h2 id="start-heading">Start coding sessions</h2>
-      <p>Claude and Codex each get a new Git worktree from the current commit.</p>
-    </div>
-    <label for="claude-brief">Claude's feature
-      <textarea id="claude-brief" required maxlength="12000"></textarea>
-    </label>
-    <label for="codex-brief">Codex's feature
-      <textarea id="codex-brief" required maxlength="12000"></textarea>
-    </label>
-    <div id="start-error" role="alert" hidden></div>
-    <div class="dialog-actions">
-      <button type="button" class="ghost" id="cancel-start">Cancel</button>
-      <button type="submit" id="confirm-start">Start both</button>
-    </div>
-  </form>
-</dialog>
-
 <script>
-const $ = (s) => document.querySelector(s);
+const $ = (selector) => document.querySelector(selector);
 const log = $("#log"), input = $("#input");
 let members = [], messages = [], typing = [];
-const lounge = { members: [], messages: [], typing: [], mode: "moderated" };
-let coding = { enabled: true, phase: "inactive", members: [], messages: [] };
-let channel = "lounge", codingRequest = 0;
-const drafts = { lounge: "", coding: "" };
-const loungeHint = $("#composer-hint").innerHTML;
-const recipientNames = { claude: "Claude", codex: "Codex", user: "You", all: "Both" };
-const YOU = { id: "you", name: "You", color: "#5865f2" };
+let refreshTimeout;
+// The open channel: null = #team-room, or an agent id for that agent's private inbox.
+let view = null;
+const unread = new Set();
+const chanKey = () => view ? `dm:${view}` : null;
+const inView = (m) => (m.channel || null) === chanKey();
+const agents = () => members.filter(m => m.agent);
 
-const memberById = (id) => id === "you" ? YOU : (members.find(m => m.id === id) || { id, name: id, color: "#80848e" });
+const YOU = { name: "You", color: "#5865f2" };
+const memberById = (id) => id === "you" ? YOU : (members.find(m => m.id === id) || { name: id, color: "#80848e" });
+const recipientName = (id) => ({ user: "You", all: "Everyone" }[id] || memberById(id).name);
 
 function esc(s) {
   return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -260,187 +214,225 @@ function md(text) {
 
 const time = (ts) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-function renderMessages() {
+const welcome = `<div class="empty"><h2>Welcome to #team-room</h2>
+  Start a conversation. Mention <span class="at">@claude</span>, <span class="at">@codex</span>,
+  <span class="at">@qwen</span> or <span class="at">@all</span> to choose who answers.</div>`;
+const dots = "<span></span><span></span><span></span>";
+const isWorking = (member) => member.agent && member.busy;
+
+const dmWelcome = (who) => `<div class="empty"><h2>${esc(who.name)}</h2>
+  Your private inbox with ${esc(who.name)}: type to it like you would in its CLI. It's the same session
+  as in #team-room, so it remembers both, but nothing here is posted to the room.
+  You'll see its tool steps as it works.</div>`;
+
+function renderMessages(activeMembers) {
   const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 120;
-  if (!messages.length) {
-    if (channel === "coding") {
-      log.innerHTML = `<div class="empty"><h2>Welcome to #coding-room</h2>
-        ${coding.enabled ? "Start two coding sessions to assign each agent a feature and follow their discussion."
-                          : "Open the app on its local machine to start coding sessions."}</div>`;
-      return;
+  const shown = messages.filter(inView);
+  let html = shown.length ? "" : view ? dmWelcome(memberById(view)) : welcome;
+  let prev = null;
+  for (const m of shown) {
+    const destination = m.to ? `<div class="destination">To ${esc(recipientName(m.to))}</div>` : "";
+    if (m.kind === "step") {
+      html += `<div class="step">${esc(m.text)}</div>`;
+      continue;
     }
-    log.innerHTML = `<div class="empty"><h2>Welcome to #ai-lounge</h2>
-      Start a topic. Mention <span class="at">@claude</span>, <span class="at">@chatgpt</span>,
-      <span class="at">@qwen</span> or <span class="at">@all</span>, or just talk and the local
-      model will pick who answers.</div>`;
-    return;
-  }
-  let html = "", prev = null;
-  for (const m of messages) {
-    if (m.kind !== "message") { html += `<div class="notice">${esc(m.text)}</div>`; prev = null; continue; }
+    if (m.kind === "notice") {
+      html += `<div class="notice">${destination}${esc(m.text)}</div>`;
+      prev = null;
+      continue;
+    }
     const who = memberById(m.author);
     const first = !prev || prev.author !== m.author || (new Date(m.ts) - new Date(prev.ts)) > 5 * 60e3;
     html += `<div class="msg${first ? " first" : ""}">
-      <div class="avatar" style="background:${who.color}">${esc(who.name[0])}</div>
-      <div>${first ? `<div class="meta"><span class="name" style="color:${who.color}">${esc(who.name)}</span>
-        <span class="time">${time(m.ts)}${m.secs ? ` · ${m.secs}s` : ""}</span></div>` : ""}
-        ${m.to ? `<div class="destination">To ${esc(recipientNames[m.to] || m.to)}</div>` : ""}
+      <div class="avatar" style="background:${esc(who.color)}">${esc(who.name[0])}</div>
+      <div>${first ? `<div class="meta"><span class="name" style="color:${esc(who.color)}">${esc(who.name)}</span>
+        <span class="time">${time(m.ts)}${m.secs != null ? ` · ${esc(String(m.secs))}s` : ""}</span></div>` : ""}
+        ${destination}
         <div class="body">${md(m.text)}</div></div></div>`;
     prev = m;
   }
-  html += typingBubbles();
+  for (const who of activeMembers) {
+    html += `<div class="msg first typing-row">
+      <div class="avatar" style="background:${esc(who.color)}">${esc(who.name[0])}</div>
+      <div><div class="meta"><span class="name" style="color:${esc(who.color)}">${esc(who.name)}</span>
+        <span class="label">is ${isWorking(who) ? "working" : "typing"}…</span></div>
+        <div class="bubble" aria-hidden="true">${dots}</div></div></div>`;
+  }
   log.innerHTML = html;
   if (nearBottom) log.scrollTop = log.scrollHeight;
 }
 
-// One "typing" row per member who is preparing an answer, where their message will appear.
-function typingBubbles() {
-  return typing.map(id => {
-    const who = memberById(id);
-    return `<div class="msg first typing-row">
-      <div class="avatar" style="background:${who.color}">${esc(who.name[0])}</div>
-      <div><div class="meta"><span class="name" style="color:${who.color}">${esc(who.name)}</span>
-        <span class="label">is typing…</span></div>
-        <div class="bubble"><span></span><span></span><span></span></div></div></div>`;
-  }).join("");
+function memberStatus(member) {
+  if (!member.enabled) return "muted";
+  if (member.agent) {
+    if (isWorking(member)) return member.turn === "dm" ? "working… (your inbox)" : "working…";
+    if (member.session === "starting") return "starting…";
+    if (member.session === "running") return "running";
+    return member.status === "online" ? "online · not started" : member.status;
+  }
+  if (typing.includes(member.id)) return "typing…";
+  return member.status === "checking" ? "checking…" : member.status;
 }
-
-const STATUS_TEXT = { online: "online", checking: "checking…", "not signed in": "not signed in",
-                      "not installed": "not installed", offline: "offline" };
 
 function renderMembers() {
-  $("#members").innerHTML = members.map(m => {
-    const dot = ["online", "connected"].includes(m.status) ? "online" : (m.status === "checking" || m.status === "not signed in" || m.status === "error") ? "warn" : "";
-    const sub = !m.enabled ? "muted" : typing.includes(m.id) ? "typing…" : (STATUS_TEXT[m.status] || m.status);
-    const details = m.worktree || m.role;
-    return `<div class="member${channel === "coding" ? " coder" : ""}${m.enabled ? "" : " muted"}" data-id="${m.id}" title="${esc(details)}">
-      <div class="avatar" style="background:${m.color}">${esc(m.name[0])}<span class="status-dot ${dot}"></span></div>
-      <div class="who"><div style="color:${m.color}">${esc(m.name)}</div><div class="sub">${esc(sub)}</div>${m.branch ? `<div class="sub">${esc(m.branch)}</div>` : ""}</div></div>`;
+  const memberList = $("#members");
+  const focusedId = memberList.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+  memberList.innerHTML = members.map(m => {
+    let dot = "";
+    if (m.status === "online") dot = "online";
+    else if (m.status === "checking" || m.status === "not signed in") dot = "warn";
+    const details = (m.agent && m.worktree) || m.role;
+    return `<button type="button" class="member${m.enabled ? "" : " muted"}" data-id="${esc(m.id)}"
+      title="${esc(details)}">
+      <span class="avatar" style="background:${esc(m.color)}" aria-hidden="true">${esc(m.name[0])}
+        <span class="status-dot ${dot}"></span></span>
+      <span class="who"><span class="name" style="color:${esc(m.color)}">${esc(m.name)}</span>
+        <span class="sub">${esc(memberStatus(m))}</span>
+        ${m.agent && m.branch ? `<span class="sub">${esc(m.branch)}</span>` : ""}</span></button>`;
   }).join("");
+  if (focusedId) {
+    const button = Array.from(memberList.children).find(el => el.dataset.id === focusedId);
+    button?.focus({ preventScroll: true });
+  }
 }
 
-function renderTyping() {
-  const names = typing.map(id => `<b>${esc(memberById(id).name)}</b>`);
-  $("#typing").innerHTML = names.length
-    ? `<span class="dots"><span></span><span></span><span></span></span> ${names.join(", ")} ${names.length > 1 ? "are" : "is"} typing…`
+function renderTyping(activeMembers) {
+  const activities = new Map();
+  for (const member of activeMembers) {
+    const activity = isWorking(member) ? "working" : "typing";
+    if (!activities.has(activity)) activities.set(activity, []);
+    activities.get(activity).push(`<b>${esc(member.name)}</b>`);
+  }
+  const phrases = Array.from(activities, ([activity, names]) =>
+    `${names.join(", ")} ${names.length === 1 ? "is" : "are"} ${activity}…`);
+  $("#typing").innerHTML = phrases.length
+    ? `<span class="dots" aria-hidden="true">${dots}</span> ${phrases.join(" · ")}`
     : "";
 }
 
-function apply(ev) {
-  if (ev.type === "coding") {
-    if (channel === "coding") refreshCoding();
-    return;
+function renderChannels() {
+  const chan = (id, inner, on, extra = "") =>
+    `<button type="button" class="chan${on ? " on" : ""}" data-view="${esc(id)}"${extra}>${inner}</button>`;
+  let html = chan("", `<span class="hash" aria-hidden="true">#</span><span class="label">team-room</span>
+    ${unread.has("room") ? '<span class="unread" title="New messages"></span>' : ""}`, !view);
+  html += "<h3>Direct messages</h3>";
+  for (const a of agents()) {
+    const busy = a.busy && a.turn === "dm" ? '<span class="busy">working…</span>' : "";
+    html += chan(a.id, `<span class="avatar" style="background:${esc(a.color)}" aria-hidden="true">${esc(a.name[0])}</span>
+      <span class="label">${esc(a.name)}</span>${busy}
+      ${unread.has(`dm:${a.id}`) ? '<span class="unread" title="New messages"></span>' : ""}`,
+      view === a.id, ` title="${esc(a.worktree || a.role)}"`);
   }
-  if (ev.type === "message") lounge.messages.push(ev.message);
-  else if (ev.type === "typing") lounge.typing = ev.members;
-  else if (ev.type === "status") lounge.members = ev.members;
-  else if (ev.type === "reset") lounge.messages = [];
-  else if (ev.type === "refreshed") setRefreshing(false);
-  else if (ev.type === "mode") lounge.mode = ev.mode;
-  if (channel === "lounge") renderChannel();
+  $("#channels").innerHTML = html;
 }
 
-function renderChannel() {
-  const isCoding = channel === "coding";
-  const current = isCoding ? coding : lounge;
-  const name = isCoding ? "coding-room" : "ai-lounge";
-  ({ members, messages } = current);
-  typing = current.typing || [];
-  $("#channel-title").textContent = name;
-  $("#channel-topic").textContent = isCoding
-    ? (coding.base ? `Worktrees from ${coding.base}` : "Claude and Codex work in parallel")
-    : "You, Claude, ChatGPT and a local model in one room";
-  $("#modes").hidden = isCoding;
-  $("#lounge-tools").hidden = isCoding;
-  $("#coding-start").hidden = !isCoding || ["starting", "running", "stopping"].includes(coding.phase);
-  $("#coding-start").disabled = !coding.enabled;
-  $("#stop").hidden = isCoding && !["starting", "running", "stopping"].includes(coding.phase);
-  $("#stop").disabled = isCoding && coding.phase === "stopping";
-  $("#recipient").hidden = !isCoding;
-  $("#recipient").disabled = isCoding && coding.phase !== "running";
-  input.disabled = isCoding && coding.phase !== "running";
-  input.placeholder = input.disabled ? "Start coding sessions to send messages" : `Message #${name}`;
-  $("#composer-hint").innerHTML = isCoding ? "Enter to send · Shift+Enter for a new line" : loungeHint;
-  if (isCoding) {
-    $("#modehelp").textContent = "Hover over an agent to see its worktree path.";
-  } else {
-    renderMode(lounge.mode);
-  }
-  renderMembers();
-  renderMessages();
-  renderTyping();
+function renderHeader() {
+  const who = view && memberById(view);
+  $("#title-mark").textContent = view ? "@" : "#";
+  $("#title").textContent = view ? who.name : "team-room";
+  $("#topic").textContent = view
+    ? `Private inbox · same session as the room${who.branch ? " · " + who.branch : ""}`
+    : "You, Claude and Codex (coding agents) and Qwen";
+  $("#modes").classList.toggle("hidden", !!view);
+  $("#stop").title = view ? `Stop ${who.name}'s current task` : "Stop the AIs replying";
+  input.placeholder = view ? `Message ${who.name}` : "Message #team-room";
+  $("#hint").innerHTML = view
+    ? `Enter to send · Shift+Enter for a new line · only ${esc(who.name)} sees this; messages wait while it's busy`
+    : "Enter to send · Shift+Enter for a new line · <b>@claude</b> <b>@codex</b> <b>@qwen</b> or <b>@all</b> to choose who answers";
+  $("#reset").textContent = view ? "Clear inbox" : "Clear chat";
+  document.title = view ? `${who.name} · Team room` : "Team room";
 }
 
-function setChannels(open) {
-  document.body.classList.toggle("channels-collapsed", !open);
-  $("#channels").hidden = !open;
-  const toggle = $("#channel-toggle");
-  toggle.setAttribute("aria-expanded", String(open));
-  toggle.setAttribute("aria-label", open ? "Collapse channels" : "Expand channels");
-}
-
-function switchChannel(next) {
-  if (next === channel) return;
-  drafts[channel] = input.value;
-  channel = next;
-  input.value = drafts[channel];
-  autosize();
-  setFeedback("");
-  for (const button of document.querySelectorAll("[data-channel]")) {
-    if (button.dataset.channel === next) button.setAttribute("aria-current", "page");
-    else button.removeAttribute("aria-current");
-  }
-  if (matchMedia("(max-width: 550px)").matches) setChannels(false);
-  renderChannel();
+function openView(id) {
+  view = id && agents().some(a => a.id === id) ? id : null;
+  unread.delete(view ? `dm:${view}` : "room");
+  if (location.hash !== (view ? `#dm/${view}` : "")) history.replaceState(null, "", view ? `#dm/${view}` : location.pathname);
+  renderChannels();
+  renderHeader();
+  renderLog();
   log.scrollTop = log.scrollHeight;
-  if (next === "coding") refreshCoding();
+  input.focus();
 }
 
-async function refreshCoding() {
-  const requestId = ++codingRequest;
-  try {
-    const response = await fetch("/api/coding/state");
-    if (!response.ok) throw new Error("Coding sessions are available from the local app.");
-    const state = await response.json();
-    if (requestId !== codingRequest) return;
-    coding = state;
-    if (channel === "coding") renderChannel();
-  } catch (error) {
-    if (requestId !== codingRequest || channel !== "coding") return;
-    coding = { ...coding, enabled: false };
-    renderChannel();
-    setFeedback(error.message);
-  }
+function renderLog() {
+  const activeIds = new Set(view ? [] : typing);
+  members.filter(m => isWorking(m) && (view ? m.id === view && m.turn === "dm" : m.turn === "room"))
+    .forEach(member => activeIds.add(member.id));
+  const activeMembers = Array.from(activeIds, memberById);
+  renderMessages(activeMembers);
+  renderTyping(activeMembers);
 }
 
 function renderMode(mode) {
-  document.querySelectorAll("#modes button").forEach(b => b.classList.toggle("on", b.dataset.mode === mode));
+  document.querySelectorAll("#modes button").forEach(button => {
+    const selected = button.dataset.mode === mode;
+    button.classList.toggle("on", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
   $("#modehelp").textContent = "Click a member to mute or unmute them. " + (mode === "free"
-    ? "Free-for-all: with no @mention, every AI sees your message and replies only if it has something to add."
-    : "Moderated: with no @mention, the local model picks one AI to answer.");
+    ? "Free-for-all: with no @mention, every member sees your message and replies only if it has something to add."
+    : "Moderated: with no @mention, the local model picks one member to answer.");
 }
 
 function setRefreshing(on) {
-  const b = $("#refresh");
-  b.disabled = on;
-  b.textContent = on ? "Checking…" : "Recheck status";
+  const button = $("#refresh");
+  clearTimeout(refreshTimeout);
+  button.disabled = on;
+  button.textContent = on ? "Checking…" : "Recheck status";
+  if (on) refreshTimeout = setTimeout(() => setRefreshing(false), 60000);
+}
+
+function apply(event) {
+  switch (event.type) {
+    case "message": {
+      const m = event.message;
+      messages.push(m);
+      if (!inView(m) && m.author !== "you" && m.kind === "message") {
+        unread.add(m.channel || "room");
+        renderChannels();
+      }
+      renderLog();
+      break;
+    }
+    case "typing":
+      typing = event.members;
+      renderMembers();
+      renderLog();
+      break;
+    case "status":
+      members = event.members;
+      renderMembers();
+      renderChannels();
+      renderLog();
+      break;
+    case "reset":
+      messages = messages.filter(m => (m.channel || null) !== (event.channel || null));
+      renderLog();
+      break;
+    case "refreshed":
+      setRefreshing(false);
+      break;
+    case "mode":
+      renderMode(event.mode);
+      break;
+  }
 }
 
 async function start(first = true) {
   try {
-    const response = await fetch("/api/state");
+    const response = await fetch("/api/state", { cache: "no-store" });
     if (!response.ok) throw new Error("Chat unavailable");
-    const st = await response.json();
-    Object.assign(lounge, st);
-    renderChannel();
-    if (first) log.scrollTop = log.scrollHeight;
-    if (channel === "coding") refreshCoding();
+    const state = await response.json();
+    ({ messages, members, typing } = state);
+    renderMode(state.mode);
+    renderMembers();
+    if (first) openView((location.hash.match(/^#dm\/([\w-]+)$/) || [])[1]);
+    else { renderChannels(); renderHeader(); renderLog(); }
 
-    const es = new EventSource(`/api/events?since=${st.cursor}`);
-    es.onmessage = (e) => apply(JSON.parse(e.data));
-    es.onerror = () => {
-      es.close();
-      // A reloaded web process has a fresh lounge event cursor.
+    const events = new EventSource(`/api/events?since=${encodeURIComponent(state.cursor)}`);
+    events.onmessage = (event) => apply(JSON.parse(event.data));
+    events.onerror = () => {
+      events.close();
       setTimeout(() => start(false), 750);
     };
   } catch {
@@ -448,94 +440,93 @@ async function start(first = true) {
   }
 }
 
-const post = (path, body = {}) => fetch(path, {
-  method: "POST",
-  headers: { "Content-Type": "application/json", "X-Coding-Room": "1" },
-  body: JSON.stringify(body),
-});
-
-async function codingPost(action, body) {
-  const response = await post(`/api/coding/${action}`, body);
+async function post(path, body = {}) {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
   if (!response.ok) {
-    const data = await response.json();
-    throw new Error(typeof data.detail === "string" ? data.detail : "The coding request could not be completed.");
+    const error = await response.json().catch(() => ({}));
+    throw new Error(typeof error.detail === "string" ? error.detail : "The request could not be completed.");
   }
 }
 
 function setFeedback(text) {
-  $("#feedback").textContent = text;
-  $("#feedback").hidden = !text;
+  const feedback = $("#feedback");
+  feedback.textContent = text;
+  feedback.hidden = !text;
+}
+
+async function runAction(path, body) {
+  setFeedback("");
+  try {
+    await post(path, body);
+    return true;
+  } catch (error) {
+    setFeedback(error.message);
+    return false;
+  }
 }
 
 async function send() {
-  const text = input.value.trim();
+  const draft = input.value;
+  const text = draft.trim();
   if (!text) return;
-  const sentFrom = channel, raw = input.value;
-  input.value = ""; autosize();
-  setFeedback("");
-  try {
-    if (sentFrom === "coding") await codingPost("send", { to: $("#recipient").value, text });
-    else await post("/api/send", { text });
-  } catch (error) {
-    if (sentFrom === channel) {
-      if (!input.value) { input.value = raw; autosize(); }
-      setFeedback(error.message);
-    } else if (!drafts[sentFrom]) {
-      drafts[sentFrom] = raw;
-    }
+  input.value = "";
+  autosize();
+  const sent = view ? runAction("/api/direct", { to: view, text }) : runAction("/api/send", { text });
+  if (!await sent && !input.value) {
+    input.value = draft;
+    autosize();
   }
 }
 
-function autosize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 200) + "px"; }
+function autosize() {
+  input.style.height = "auto";
+  input.style.height = input.scrollHeight + "px";
+}
+
 input.addEventListener("input", autosize);
-input.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+input.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    send();
+  }
 });
-$("#channel-toggle").onclick = () => setChannels($("#channels").hidden);
+
+$("#stop").onclick = () => view ? runAction("/api/agents/stop", { id: view }) : runAction("/api/stop");
 $("#channels").onclick = (event) => {
-  const button = event.target.closest("[data-channel]");
-  if (button) switchChannel(button.dataset.channel);
+  const button = event.target.closest("[data-view]");
+  if (button) openView(button.dataset.view || null);
 };
-setChannels(!matchMedia("(max-width: 550px)").matches);
-$("#coding-start").onclick = () => {
-  $("#start-error").hidden = true;
-  $("#start-dialog").showModal();
+$("#modes").onclick = (event) => {
+  const button = event.target.closest("[data-mode]");
+  if (button) runAction("/api/mode", { mode: button.dataset.mode });
 };
-$("#cancel-start").onclick = () => $("#start-dialog").close();
-$("#briefs").onsubmit = async (event) => {
-  event.preventDefault();
-  const button = $("#confirm-start"), errorBox = $("#start-error");
-  button.disabled = true;
-  errorBox.hidden = true;
-  try {
-    await codingPost("start", { claude: $("#claude-brief").value, codex: $("#codex-brief").value });
-    $("#start-dialog").close();
-    await refreshCoding();
-  } catch (error) {
-    errorBox.textContent = error.message;
-    errorBox.hidden = false;
-  } finally {
-    button.disabled = false;
+$("#reset").onclick = () => {
+  if (view) {
+    if (confirm(`Clear your inbox with ${memberById(view).name}? Its session keeps its memory.`)) {
+      runAction("/api/reset", { channel: chanKey() });
+    }
+  } else if (confirm("Clear the whole room chat? Direct inboxes are kept.")) runAction("/api/reset");
+};
+$("#refresh").onclick = async () => {
+  setRefreshing(true);
+  if (!await runAction("/api/refresh")) setRefreshing(false);
+};
+$("#end-sessions").onclick = () => {
+  if (confirm("End the coding agents' sessions? Their worktrees and branches are kept.")) {
+    runAction("/api/agents/end");
   }
 };
-$("#stop").onclick = async () => {
-  if (channel === "lounge") { await post("/api/stop"); return; }
-  try { await codingPost("stop"); }
-  catch (error) { if (channel === "coding") setFeedback(error.message); }
+$("#members").onclick = (event) => {
+  const button = event.target.closest("[data-id]");
+  if (!button) return;
+  const member = memberById(button.dataset.id);
+  runAction("/api/member", { id: member.id, enabled: !member.enabled });
 };
-$("#modes").onclick = (e) => { const b = e.target.closest("button"); if (b) post("/api/mode", { mode: b.dataset.mode }); };
-$("#reset").onclick = () => { if (confirm("Clear the whole chat?")) post("/api/reset"); };
-$("#refresh").onclick = () => {
-  setRefreshing(true);
-  post("/api/refresh");
-  setTimeout(() => setRefreshing(false), 60000);  // never stay stuck if an event is missed
-};
-$("#members").onclick = (e) => {
-  if (channel !== "lounge") return;
-  const el = e.target.closest(".member"); if (!el) return;
-  const m = members.find(x => x.id === el.dataset.id);
-  post("/api/member", { id: m.id, enabled: !m.enabled });
-};
+
 start();
 </script>
 </body>

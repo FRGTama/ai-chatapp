@@ -1,10 +1,61 @@
-"""Persistent CLI transports for the coding room."""
+"""Long-running CLI sessions for the room's coding agents.
+
+Each class wraps one official CLI process and reports events to `on_event(kind, text)`:
+  ready    the CLI is up
+  message  an agent message (Codex may send several per turn)
+  text     Claude's text between tool calls (its last one repeats as the result)
+  step     a one-line summary of a tool call ("ran `npm test` (exit 0)")
+  result   Claude's final reply for a turn
+  idle     Codex finished a turn
+  error    the turn failed
+`deliver(text)` sends a message in, `interrupt()` stops the current turn, `close()` ends it.
+"""
 
 import json
 import os
+import re
 import signal
 import subprocess
 import threading
+import uuid
+
+
+def short(value, limit=160):
+    value = " ".join(str(value).split())
+    return value if len(value) <= limit else value[:limit - 1] + "…"
+
+
+def claude_step(name, args):
+    """One line for a Claude Code tool call, like the CLI's activity list."""
+    args = args or {}
+    for key in ("file_path", "path", "pattern", "command", "url", "query"):
+        if args.get(key):
+            return f"{name} {short(args[key])}"
+    if name.startswith("mcp__"):
+        return "used " + name.removeprefix("mcp__").replace("__", ".")
+    return name
+
+
+def codex_step(item):
+    """One line for a finished Codex item, or None for items that aren't actions."""
+    kind = item.get("type")
+    if kind == "commandExecution":
+        command = item.get("command")
+        command = " ".join(command) if isinstance(command, list) else str(command)
+        # show `git status`, not the shell wrapper Codex runs it in
+        inner = re.search(r"""(?:powershell|pwsh|bash|sh|cmd)(?:\.exe)?"?\s+(?:-Command|-lc|-c|/c)\s+(['"]?)(.*)\1\s*$""",
+                          command, re.I | re.S)
+        command = inner.group(2) if inner else command
+        code = item.get("exitCode")
+        return f"ran `{short(command, 140)}`" + (f" (exit {code})" if code is not None else "")
+    if kind == "fileChange":
+        paths = [c.get("path", "?") for c in item.get("changes") or []]
+        return "edited " + short(", ".join(paths) or "files")
+    if kind == "mcpToolCall":
+        return f"used {item.get('server')}.{item.get('tool')}"
+    if kind == "webSearch":
+        return "searched " + short(item.get("query") or "the web")
+    return None
 
 
 class Session:
@@ -84,6 +135,13 @@ class Session:
 
 
 class ClaudeSession(Session):
+    interrupted = False
+
+    def interrupt(self):
+        self.interrupted = True
+        self.write({"type": "control_request", "request_id": uuid.uuid4().hex,
+                    "request": {"subtype": "interrupt"}})
+
     def deliver(self, text, priority=False):
         packet = {"type": "user", "message": {"role": "user", "content": text},
                   "parent_tool_use_id": None}
@@ -94,9 +152,18 @@ class ClaudeSession(Session):
     def handle(self, packet):
         if packet.get("type") == "system" and packet.get("subtype") == "init":
             self.on_event("ready", "")
+        if packet.get("type") == "assistant" and not packet.get("parent_tool_use_id"):
+            for block in (packet.get("message") or {}).get("content") or []:
+                if block.get("type") == "text" and block.get("text", "").strip():
+                    self.on_event("text", block["text"])
+                elif block.get("type") == "tool_use":
+                    self.on_event("step", claude_step(block.get("name", "tool"), block.get("input")))
         if packet.get("type") != "result":
             return
-        if packet.get("is_error") or packet.get("subtype") != "success":
+        if self.interrupted:
+            self.interrupted = False
+            self.on_event("idle", "")
+        elif packet.get("is_error") or packet.get("subtype") != "success":
             errors = packet.get("errors") or []
             detail = packet.get("result") or "; ".join(map(str, errors)) or packet.get("subtype")
             self.on_event("error", str(detail))
@@ -130,6 +197,12 @@ class CodexSession(Session):
     @staticmethod
     def input(text):
         return [{"type": "text", "text": text}]
+
+    def interrupt(self):
+        with self.lock:
+            self.inbox.clear()
+            if self.thread_id and self.turn_id:
+                self.request("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id})
 
     def deliver(self, text, priority=False):
         with self.lock:
@@ -167,7 +240,9 @@ class CodexSession(Session):
                 turn = packet["params"]["turn"]
                 self.last_completed = turn["id"]
                 self.turn_id = None
-                if turn.get("status") == "failed":
+                if turn.get("status") == "interrupted":
+                    event = ("idle", "")
+                elif turn.get("status") == "failed":
                     error = turn.get("error") or {}
                     event = ("error", error.get("message", "Turn failed"))
                 else:
@@ -177,6 +252,8 @@ class CodexSession(Session):
                 item = packet["params"]["item"]
                 if item.get("type") == "agentMessage":
                     event = ("message", item.get("text", ""))
+                elif codex_step(item):
+                    event = ("step", codex_step(item))
         if event:
             self.on_event(*event)
 
@@ -187,6 +264,8 @@ class CodexSession(Session):
         method, original = request
         error = packet.get("error")
         if error:
+            if method == "turn/interrupt":
+                return None  # the turn had already ended
             if method == "turn/steer":
                 # A turn can end between reading its ID and submitting the message.
                 self.inbox.insert(0, original)

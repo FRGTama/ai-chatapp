@@ -6,24 +6,24 @@ Read this first. It explains what this project is, how it's put together, the ow
 A personal, **local-first AI assistant** built by a university student on modest hardware. There are two parts so far:
 
 1. **Proactive assistant MVP** (`src/agent.py`): a terminal chat agent on a local Ollama model. It learns facts about the user and **messages them on its own** when it decides something is worth saying, similar to OpenAI's "Dots".
-2. **AI group chat** (`src/groupchat.py` + `src/static/groupchat.html`): a Discord-style local web page where the user, **Claude** (through the Claude Code CLI), **ChatGPT** (through the Codex CLI) and a **local Qwen** model talk in one room.
+2. **Team room** (`src/groupchat.py` + `src/static/groupchat.html`): a Discord-style local web page modeled on a dev team. **Claude** (Claude Code CLI) and **Codex** (Codex CLI) are long-running coding agents, each with its own Git worktree; they come to the room to ask, answer and discuss with the user and each other. A **local Qwen** model is a chat-only member. This is the owner's core product idea: agents with their own environments that talk in a shared room.
 
 ## Owner's working rules (follow these)
 - **Modular and interchangeable, always.** Every component gets a small common interface. The implementation is picked in `src/config.json`, the previous option stays available, and there's a safe fallback (see `src/routers.py` for the pattern). New models, backends, channels or routers must slot in this way.
 - **Don't write or run tests or benchmarks unless asked.** "Skip testing" is the default. A quick check that something starts is fine.
 - **Keep RAM free.** The owner uses the laptop while models run. Prefer models that fit fully on the GPU, and services that can be stopped. Measure RAM when adding something heavy.
 - **Git:** commit only when asked. Work on a `feat/...` branch, never directly on `master`. The owner asks for a fast-forward merge to `master` when ready. Nothing is pushed; there's no remote.
-- **Privacy:** personal data (`src/data/`), model files (`models/`), the venv and secrets are gitignored. Anything in the group chat goes to Anthropic and OpenAI. Keep `profile.md` and private notes out of it.
-- **Subscriptions, not APIs:** Claude and ChatGPT join through their **official CLIs signed in with the owner's subscriptions**. Never automate the chat websites or use unofficial API wrappers.
+- **Privacy:** personal data (`src/data/`), model files (`models/`), the venv and secrets are gitignored. Anything in the team room goes to Anthropic and OpenAI. Keep `profile.md` and private notes out of it.
+- **Subscriptions, not APIs:** Claude and Codex join through their **official CLIs signed in with the owner's subscriptions**. Never automate the chat websites or use unofficial API wrappers.
 
 ## Hardware and environment
 | Machine | Specs | Role |
 |---|---|---|
-| **Laptop** (Windows 11 Home, this repo) | Ryzen 7 7735HS, 16 GB DDR5, **RTX 4050 Laptop 6 GB VRAM**, about 60 GB free disk | Runs Ollama on the GPU (`qwen3.5:4b`, about 52 tokens/s, 100% GPU), the group chat and the Laya service |
+| **Laptop** (Windows 11 Home, this repo) | Ryzen 7 7735HS, 16 GB DDR5, **RTX 4050 Laptop 6 GB VRAM**, about 60 GB free disk | Runs Ollama on the GPU (`qwen3.5:4b`, about 52 tokens/s, 100% GPU), the team room and the Laya service |
 | **Ubuntu box** (desktop, always on) | Ryzen 5 3400G (no dedicated GPU, Vega 11 integrated), 16 GB DDR4-2400 (mismatched sticks), 224 GB SATA SSD, Docker and Tailscale installed | Planned always-on automation host. Too slow at reading prompts on the CPU for agent work |
 
 - **Ollama** 0.40.x at `localhost:11434`. Models: `qwen3.5:4b` (main), `gemma4:26b` (17 GB, **cannot load**: out of memory; safe to delete).
-- **Python:** `agent.py` and the chat logic in `groupchat.py` use **only the standard library** (any Python 3.13); the group chat still runs from `.venv` because its web layer is FastAPI. Everything else lives in **`.venv`** (created from miniconda Python 3.13.5): `fastapi` 0.165 + `uvicorn` 0.55 (the chat's web layer), `mcp` 1.30 + `watchfiles` 1.3 (coding room and `--reload`), `laya` 0.5.6, CPU `torch` 2.15, `onnx`, `onnxruntime`, `onnxscript`.
+- **Python:** `agent.py` uses **only the standard library** (any Python 3.13). The team room runs from `.venv` (`requirements.txt`): its web layer is FastAPI and the agents' room tools need `mcp`. Everything else lives in **`.venv`** (created from miniconda Python 3.13.5): `fastapi` 0.165 + `uvicorn` 0.55 (the chat's web layer), `mcp` 1.30 (the agents' room tools), `laya` 0.5.6, CPU `torch` 2.15, `onnx`, `onnxruntime`, `onnxscript`.
 - **CLIs:** `claude` (Claude Code 2.1.x) and `codex` (codex-cli 0.172), both installed through npm and signed in. Check with `claude auth status` and `codex login status`.
 
 ## Repository layout
@@ -32,32 +32,32 @@ AGENTS.md              this file (CLAUDE.md imports it)
 .claude/launch.json    preview servers: "groupchat" (8765) and "laya" (8766)
 src/
   agent.py             proactive terminal agent (MVP)
-  groupchat.py         group chat engine (framework-free): members, turn-taking, routing hook,
-                       ChatService facade, main() picks the web layer
-  web/fastapi_server.py  HTTP layer on FastAPI + uvicorn (default); API docs at /docs
-  coding_room.py       coding room service and per-agent Git worktrees
-  coding_sessions.py   persistent Claude stream-JSON and Codex app-server adapters
-  coding_mcp.py        stdio MCP tools for the coding room
-  web/coding_routes.py loopback API for coding-room controls and MCP callbacks
-  web/dev_server.py    Uvicorn reload mode and persistent coding worker
-  static/groupchat.html  chat UI and channel navigation
+  groupchat.py         team room engine (framework-free): members, turn-taking, routing hook,
+                       agent delivery, ChatService facade, main() picks the web layer
+  agents.py            AgentRuntime: one long-running CLI session + Git worktree per coding agent
+  agent_sessions.py    CLI adapters: Claude stream-json, Codex app-server (deliver/interrupt/close)
+  room_mcp.py          stdio MCP server with the agents' room tools (send_message, read_messages)
+  web/fastapi_server.py  HTTP layer on FastAPI + uvicorn; API docs at /docs; agent callbacks
+  static/groupchat.html  the room UI (single room)
   routers.py           swappable addressee routers: laya / ollama / rules (chain with fallback)
   laya_server.py       Laya decision service (runs in .venv), backend onnx|torch
   laya_export_onnx.py  one-off export of Laya to ONNX plus 8-bit quantization -> models/
   config.json          all settings (model, proactive timings, notes vault, groupchat.router)
   README.md            user-facing usage docs
-  data/                (gitignored) profile.md, history.jsonl, state.json, groupchat.jsonl
+  data/                (gitignored) profile.md, history.jsonl, state.json, groupchat.jsonl,
+                       agents/<id> (agent worktrees), agents/.run (CLI logs, MCP config)
+requirements.txt       .venv packages for the team room (fastapi, uvicorn, mcp)
 models/                (gitignored) laya-typed-decisions.onnx (1.6 GB), .int8.onnx (422 MB)
 ```
 
 ## How to run
 ```powershell
 python src/agent.py --demo                       # proactive agent; --demo = check-ins every minute
-.venv\Scripts\python src\groupchat.py            # group chat -> http://127.0.0.1:8765 (FastAPI; /docs)
+.venv\Scripts\python src\groupchat.py            # team room -> http://127.0.0.1:8765 (FastAPI; /docs)
 .venv\Scripts\python src\laya_server.py          # Laya router service -> http://127.0.0.1:8766
 .venv\Scripts\python src\laya_export_onnx.py     # rebuild models/ (takes about 8 min)
 ```
-The chat server does **not** start Laya itself. If Laya isn't running, routing falls back to Ollama, then to rules.
+The room server does **not** start Laya itself. If Laya isn't running, routing falls back to Ollama, then to rules.
 
 ## How the pieces work
 ### Proactive agent (`agent.py`)
@@ -65,24 +65,29 @@ The chat server does **not** start Laya itself. If Laya isn't running, routing f
 - **Proactive check:** a background thread asks the model for a `{speak, message, reason}` JSON decision, constrained with Ollama's `format`. Gates: quiet hours, a daily cap, a minimum gap, and not while the user is typing.
 - **Context:** the profile, recent history, recently edited Obsidian notes, and **an explicit list of the coming week's dates**. Without that list the 4B model got weekdays wrong.
 
-### Group chat (`groupchat.py`)
+### Team room (`groupchat.py`)
 - **Layers:** the engine is framework-free and exposes `ChatService`:
-  - `state`, `events_since(cursor, timeout)`, `send`, `stop`, `reset`, `set_member`, `set_mode`, `refresh`.
-  - It raises `KeyError` (maps to 404) or `ValueError` (maps to 400).
+  - `state`, `events_since(cursor, timeout)`, `send`, `stop`, `reset`, `set_member`, `set_mode`, `refresh`, `end_agents`, plus `agent_send(token, to, text)` and `agent_inbox(token, after)` for the agents' room tools.
+  - It raises `KeyError` (404), `ValueError` (400) or `PermissionError` (403).
 - **Web layers:** each module in `src/web/` only translates HTTP to those calls through `serve(service)`.
-  - The only layer is FastAPI (`groupchat.web: "fastapi"`). The old standard-library server was removed on purpose; don't bring it back. If FastAPI can't be imported, `main()` exits with a hint to use the `.venv`.
+  - The only layer is FastAPI (`groupchat.web: "fastapi"`). The old standard-library server and the coding room's `--reload` dev server were removed on purpose.
   - To add a framework, write `src/web/<name>.py` with `serve(service)` and register it in `WEB_LAYERS`.
   - Web layers must never import `groupchat`: it runs as `__main__`, so importing it creates a second copy with separate state.
-- **Live updates:** server-sent events (`/api/events`, resumable with `Last-Event-ID`) push messages, typing, status and mode to the page. The FastAPI layer runs the blocking `events_since` in `asyncio.to_thread`. A single worker thread processes user messages.
+  - POSTs with a foreign `Origin` are refused, because agents act on room messages. Agent callbacks (`/api/agent/send|inbox`) accept only loopback clients with the session's bearer token.
+- **Live updates:** server-sent events (`/api/events`, resumable with `Last-Event-ID`) push messages, typing, status and mode to the page. The FastAPI layer runs the blocking `events_since` in `asyncio.to_thread`. A single worker thread processes user messages and Qwen turns.
 - **Members** (`DEFAULTS.members`, overridable in config):
-  - `claude`: `claude -p --tools "" --no-session-persistence --system-prompt-file ...`, with the prompt on stdin.
-  - `chatgpt`: `codex exec -s read-only --skip-git-repo-check --ephemeral -o <file> -c model_reasoning_effort=low -`.
-  - `qwen`: Ollama.
-
-  Both CLIs run in an empty temporary folder (`%TEMP%\groupchat-agents`) so they can't see the project. On Windows the npm shims are `.cmd` files, so long text goes through **stdin or files, never command-line arguments**.
+  - `claude` (kind `claude`): coding agent. `claude -p --input-format stream-json --output-format stream-json --restricted --permission-mode acceptEdits --tools Read,Glob,Grep,Edit,Write` plus the room MCP tools. It can't run commands.
+  - `codex` (kind `codex`, aliases chatgpt/gpt): coding agent. `codex app-server`, thread with `sandbox: workspace-write`, `approvalPolicy: never`. The two room tools are pre-approved (`mcp_servers.room.tools.<tool>.approval_mode="approve"`) because the adapter rejects every approval request; keep that list to the room's own tools.
+  - `qwen` (kind `ollama`): chat-only, also the moderator.
+- **Agents (`agents.py`):**
+  - `AgentRuntime` is the only interface the room uses: `register`, `deliver`, `interrupt`, `close`, `close_all`, `info`, `running`, `authenticate`. New agent kinds = a session class in `agent_sessions.py` plus an entry in `LAUNCHERS`.
+  - A session starts on the first message to that agent and ends on **End sessions**, Ctrl+C, or a CLI exit. Conversations don't survive a restart (`--no-session-persistence`, ephemeral Codex threads).
+  - Each agent has one persistent worktree, `src/data/agents/<id>` on `feat/agent-<id>`, created from HEAD the first time and reused after.
+  - Delivery (`send_to_agent`): the agent brief on a new session, then the room messages since `LAST_SEEN[agent]` (last 10 as context) and the newest one, all in `<message>` tags. Plain replies are posted to the room; `PASS` is dropped. Claude reports one `result` per turn; Codex can post several messages per turn.
+  - Room tools (`room_mcp.py`, env `ROOM_CALLBACK`/`ROOM_TOKEN`): `send_message(to: claude|codex|qwen|user|all)` posts with a `to` field and delivers to that member; Qwen's answer is sent back to the asking agent. `read_messages(after)` pages the room history by `seq`.
 - **Prompting:**
   - Every message is wrapped as `<message n= from="...">`. The human is labeled **"User (the human)"**, never "You", because models read "You" as themselves and credited the wrong sender.
-  - Each member is told its real capabilities (`CAPABILITIES`), so Claude doesn't claim it can run files.
+  - Each member is told its real capabilities (`CAPABILITIES`).
   - Copied `<message>` wrappers and "Name:" prefixes are stripped from replies.
 - **Who answers** (`resolve_addressees`), in this order:
   1. `@mentions` or `@all`.
@@ -91,24 +96,12 @@ The chat server does **not** start Laya itself. If Laya isn't running, routing f
   4. No names: continue the one-on-one in `HUB.thread_with`, but only while that member was the last AI to speak.
   5. Otherwise, the mode decides:
      - **Moderated:** a Qwen moderator picks one member.
-     - **Free-for-all:** every member is asked in parallel and may reply `PASS`.
+     - **Free-for-all:** every member gets the message and may reply `PASS`.
 
-  An AI's `@mention` pulls another member in **only if its reply contains "?"**. The cap is `max_ai_replies_per_message` (4). A member marked offline is re-checked when mentioned.
-- **State:** the mode resets to `CFG["mode"]` (default moderated) on restart. System notices are not saved to the log.
-
-### Coding room
-
-- #coding-room is opt-in and has only Claude and Codex. Use the top-left channels
-  toggle to switch back to #ai-lounge.
-- **Start sessions** creates two retained worktrees from the committed app HEAD.
-  Agents use the stdio MCP tools to send addressed messages or read their inbox.
-  The room feeds those messages into the persistent CLI sessions.
-- Install `requirements-coding.txt` for the MCP bridge. The coding routes require
-  loopback. `--port` lets this branch run beside the existing app.
-- `--reload` keeps the coding worker and its MCP endpoint outside the Uvicorn reload lifecycle.
-  The watcher excludes `src/data` so agent worktree edits do not restart the web server.
-- **Stop** preserves worktrees for review. CLI logs live in the ignored run folder.
-  Room messages and active session state are held in memory.
+  `dispatch()` gives a member its turn and spends `HUB.budget` (`max_ai_replies_per_message`, 4, reset on each human message). An AI reply's `@mention` pulls another member in **only if it contains "?"**. Messages agents send with `send_message` don't spend the budget. A member marked offline is re-checked when addressed.
+- **Direct inboxes:** each agent has a private channel with the user (`channel: "dm:<id>"` on messages; room messages have no channel). It uses the **same CLI session** as the room. `AgentRuntime.deliver(agent, text, channel)` queues messages and starts **one per turn**, so every reply and event belongs to one channel (`info().turn`), passed as `on_event(..., channel)`. In a direct turn the page shows Claude's in-between text and every tool step (kind `step`, from `claude_step`/`codex_step` in `agent_sessions.py`); in the room only replies are posted. `in_room()` keeps direct messages out of room prompts, the router and `read_messages`. API: `POST /api/direct {to, text}`, `POST /api/agents/stop {id}`, `POST /api/reset {channel}`.
+- **Stop** sets `HUB.stop_flag`, empties the job queue and interrupts agents' current room turns (Claude: `control_request` interrupt; Codex: `turn/interrupt`). Agent room replies are dropped until the next human message. Since room deliveries now queue behind a busy turn instead of steering it, a room message waits while an agent works on a direct message.
+- **State:** the mode resets to `CFG["mode"]` (default moderated) on restart. System notices are not saved to the log; tool steps are. The old #ai-lounge log was deleted when the rooms merged.
 
 ### Routers (`routers.py`)
 - **Interface:** `decide(text, names, recent, labels) -> ids`. `ChainRouter` tries each router in order, always ends on `rules`, and reports which one decided ("routed by laya" in the chat).
@@ -145,20 +138,22 @@ The chat server does **not** start Laya itself. If Laya isn't running, routing f
 ## Current status
 - **On `master`, everything is merged:**
   1. The proactive assistant MVP.
-  2. The group chat.
+  2. The group chat (now the team room).
   3. Free-for-all mode, typing bubbles and sender tags.
   4. Addressee routing, with the swappable routers and the Laya ONNX service.
   5. The FastAPI backend: the chat engine split from the web layer, which is now FastAPI only (the standard-library server was removed).
   6. The coding room (#coding-room): Claude and Codex as persistent coding sessions, each in its own Git worktree, messaging each other through MCP tools. Built in a Codex session; checked with a two-way smoke test (no file edits).
-- **Coding room known issues:**
-  - Codex's app-server asks for approval before MCP tool calls and the adapter rejects all approval requests, so the two room tools are pre-approved with `mcp_servers.coding_room.tools.<tool>.approval_mode="approve"`. Keep that list to the room's own tools.
-  - Ctrl+C doesn't stop the server while a page is open (the live-update connection keeps uvicorn waiting). Close the tab or the terminal instead.
+- **On `feat/unified-room` (not merged yet):** the two rooms merged into one team room. Claude and Codex are coding agents with their own worktrees, Qwen is a chat member, and the old #ai-lounge history was deleted. Each agent also has a private direct inbox. Only an import check and a start check have been run; agent sessions, Stop/interrupt and the new UI haven't been tried live.
+- **Team room known issues:**
+  - Claude has no shell or git (it can't run tests or commit); Codex can't commit inside its worktree from the workspace-write sandbox, because the `.git` metadata sits outside the workspace. The owner merges agent branches.
+  - Agents can't see each other's worktrees; they ask in the room.
+  - Agent sessions only work when the room is bound to a loopback host (the callback URL is `127.0.0.1`).
+  - Ctrl+C may not stop the server while a page is open (the live-update connection keeps uvicorn waiting). Close the tab or the terminal instead.
   - A second server on another port (`--port`) shares `data/groupchat.jsonl` with the main one.
-  - The coding room is wired directly into `groupchat.py` and the FastAPI layer instead of being a swappable part. It can only be turned off with `groupchat.coding_room.enabled: false`.
 - **Not yet verified:** that the 8-bit ONNX Laya answers like the PyTorch version.
 
 ## Future plans (agreed or proposed, roughly in priority order)
-1. **Per-agent usage panel** in the group chat: the relay logs each call per member (requests, response time, errors, tokens where reported). Subscription billing pages don't show per-call usage.
+1. **Per-agent usage panel** in the team room: the relay logs each call per member (requests, response time, errors, tokens where reported). Subscription billing pages don't show per-call usage.
 2. **Member badges:** how each member connects and how it's billed (local, subscription, API), filled in from config, not from what the models say about themselves.
 3. **Laya accuracy:** fine-tune it on the owner's own chat-addressing examples (its model card's recommendation; it misses cases like "thanks claude. chatgpt can you go next?"). Optionally run it on the GPU.
 4. **Proactive assistant phases**, on the Ubuntu box as an always-on Python service, using the laptop's GPU over Tailscale with `OLLAMA_HOST=0.0.0.0`, private network only. Until then, keep new code portable to this split: addresses come from config, nothing assumes Windows, and everything keeps working when the laptop's Ollama is unreachable.
@@ -168,6 +163,6 @@ The chat server does **not** start Laya itself. If Laya isn't running, routing f
    - RSS feeds on the owner's interests, plus the university schedule (an ICS link or a folder).
    - A feedback loop (👍/👎) and approvals before any action.
    - Use the Odysseus-style background memory extraction after replies instead of tool calls during them.
-5. **Containers for the Ubuntu box only:** a Dockerfile and `docker-compose.yml` for its always-on services (the proactive assistant, Telegram or ntfy, Mosquitto, the scheduler, Laya on the CPU), pointing at the laptop's Ollama over Tailscale. **Don't containerize on the laptop:** Docker Desktop on Windows Home adds a WSL2 virtual machine that holds 1–2 GB+ of RAM, and the group chat needs the CLIs signed in on the host.
+5. **Containers for the Ubuntu box only:** a Dockerfile and `docker-compose.yml` for its always-on services (the proactive assistant, Telegram or ntfy, Mosquitto, the scheduler, Laya on the CPU), pointing at the laptop's Ollama over Tailscale. **Don't containerize on the laptop:** Docker Desktop on Windows Home adds a WSL2 virtual machine that holds 1–2 GB+ of RAM, and the team room needs the CLIs signed in on the host.
 6. **Messaging between agents** on different machines: plain HTTP first, MQTT (Mosquitto) when there are many agents.
 7. **Storage:** move chat storage from JSONL to SQLite sessions/messages tables, and compact old messages near the context limit.

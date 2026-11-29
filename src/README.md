@@ -10,32 +10,34 @@ A terminal chat agent that runs on Ollama, learns facts about you, and messages 
    ```
    Use `python src/agent.py --demo` to try it out with check-ins every minute (and no quiet hours).
 
-## Group chat (web page)
-A Discord-style room where you, Claude, ChatGPT and the local model talk together.
+## Team room (web page)
+One Discord-style room where you work with two coding agents and a local chat model, like a small dev team. Each coding agent has its own environment (a Git worktree and branch) and comes to the room to ask, answer and discuss.
 ```
 .venv\Scripts\python src\groupchat.py
 ```
-Then open http://127.0.0.1:8765. API docs are at http://127.0.0.1:8765/docs.
-
-- **Web layer:** the chat logic in `groupchat.py` has no web framework. The HTTP layer is FastAPI + uvicorn (`src/web/fastapi_server.py`), so run the chat with the `.venv` Python. Another layer can be added in `src/web/` and picked with `"web"` in the `groupchat` section of `config.json`.
+Then open http://127.0.0.1:8765. API docs are at http://127.0.0.1:8765/docs. Install the packages once with `.venv\Scripts\python -m pip install -r requirements.txt`.
 
 - **Members:**
-  - **Claude:** joins through the Claude Code CLI (`claude -p`) with no tools, so it can only talk. Sign in once with `claude auth login`.
-  - **ChatGPT:** joins through the Codex CLI (`codex exec`) in a read-only sandbox. Sign in once with `codex login`.
-  - **Qwen:** runs locally through Ollama.
-- **Turn-taking:** `@claude`, `@chatgpt`, `@qwen` or `@all` picks who answers. With no mention, it depends on the mode in the header:
-  - **Moderated:** the local model picks one AI to answer.
-  - **Free-for-all:** every AI sees your message at once and replies only if it has something to add (otherwise it quietly passes). This uses more of your subscription limits.
+  - **Claude:** a long-running Claude Code session (`claude -p` with stream-json) in its own worktree. It can read and edit files there, but can't run commands. Sign in once with `claude auth login`.
+  - **Codex:** a long-running Codex session (`codex app-server`) in its own worktree, in a workspace-write sandbox, so it can also run commands there without asking. Sign in once with `codex login`. "chatgpt" and "gpt" also address it.
+  - **Qwen:** a chat-only member running locally through Ollama. It also routes and moderates.
+- **Agent environments:** an agent starts on the first message addressed to it. Its worktree is `src/data/agents/<id>` on branch `feat/agent-<id>`, created from the current commit the first time and reused after that, like a developer's checkout. Changes stay there for you to review and merge. CLI logs are in `src/data/agents/.run/`.
+- **What agents see:** each time an agent is addressed, it gets the room messages it hasn't seen yet (up to 10) plus the new one. Its plain replies go to the room. It also has two room tools: `send_message` (to `claude`, `codex`, `qwen`, `user` or `all`) to talk to one teammate, and `read_messages` to catch up on history. A teammate it messages gets the message in its session, and Qwen's answer goes back to the agent that asked.
+- **Turn-taking:** `@claude`, `@codex`, `@qwen` or `@all` picks who answers. With no mention, it depends on the mode in the header:
+  - **Moderated:** the local model picks one member to answer.
+  - **Free-for-all:** every member sees your message and replies only if it has something to add (otherwise it quietly passes). This uses more of your subscription limits.
 
   Addressing also works without @:
-  - **Naming someone** ("hey chatgpt…", "claude, what do you think of qwen's idea?") goes to the person you're talking *to*, not everyone you mention. A swappable **router** decides this (see below).
+  - **Naming someone** ("hey codex…", "claude, what do you think of qwen's idea?") goes to the person you're talking *to*, not everyone you mention. A swappable **router** decides this (see below).
   - **Follow-ups:** once you're in a one-on-one, a follow-up with no names stays with that member while they're the last AI to speak.
   - **Words like "everyone" or "you all"** open the question to the whole room.
 
-  An AI that @mentions another *and asks a question* pulls them in. At most `max_ai_replies_per_message` AI replies (default 4) follow each of your messages. To start in free-for-all, set `"mode": "free"` in the `groupchat` section of `config.json`.
-- **Controls:** click a member to mute them. **Stop** interrupts the AIs. A typing bubble shows each AI that is preparing an answer.
-- **Settings:** an optional `"groupchat"` section in `config.json` overrides members, roles, port and limits (see `DEFAULTS` in `groupchat.py`).
-- **Privacy:** everything in this chat is sent to Anthropic and OpenAI. The log is saved in `data/groupchat.jsonl`.
+  An AI reply that @mentions another member *and asks a question* pulls them in. At most `max_ai_replies_per_message` AI turns (default 4) follow each of your messages; messages agents send with their room tool don't count. To start in free-for-all, set `"mode": "free"` in the `groupchat` section of `config.json`.
+- **Direct inboxes:** the left sidebar has a private inbox per coding agent (Claude, Codex). Type to it like you would in its CLI: it's the **same session** as in the room, so it remembers both, but nothing there is posted to the room. Its tool steps (files read and edited, commands run) show as grey lines while it works. An agent handles one message at a time, so a room message waits while it's busy with your inbox, and the other way round. The inbox has its own Stop and Clear inbox.
+- **Controls:** click a member to mute them. **Stop** interrupts the agents' current work and Qwen. **End sessions** closes the agents' CLI processes (worktrees and branches stay). A bubble shows who is typing or working.
+- **Settings:** an optional `"groupchat"` section in `config.json` overrides members, roles, port and limits (see `DEFAULTS` in `groupchat.py`). `"agents": {"claude_exe": ..., "codex_exe": ...}` (or `ROOM_CLAUDE_EXE` / `ROOM_CODEX_EXE`) points at CLIs outside `PATH`.
+- **Web layer:** the room logic in `groupchat.py` has no web framework. The HTTP layer is FastAPI + uvicorn (`src/web/fastapi_server.py`). Another layer can be added in `src/web/` and picked with `"web"` in the `groupchat` section of `config.json`. Agents only work when the room runs on 127.0.0.1, because their tools call back over loopback.
+- **Privacy:** everything in this room is sent to Anthropic and OpenAI. The log is saved in `data/groupchat.jsonl`.
 
 ### Routers (swappable)
 `routers.py` holds interchangeable routers with one interface, tried in the order given by `groupchat.router.chain` in `config.json`. If one fails or is offline, the next is used, and the chain always ends on `rules`.
@@ -46,63 +48,11 @@ Then open http://127.0.0.1:8765. API docs are at http://127.0.0.1:8765/docs.
 | `ollama` | The local chat model with a fixed JSON answer, temperature 0 | Ollama |
 | `rules` | A name in the first few words counts as addressing | Nothing |
 
-Laya runs as its own small service in the project's `.venv` (it needs PyTorch), so the chat server stays dependency-free:
+Laya runs as its own small service in the project's `.venv` (it needs PyTorch), so the room server stays light:
 ```
 .venv\Scripts\python src\laya_server.py
 ```
 It listens on http://127.0.0.1:8766. By default it runs the 8-bit ONNX model from `models/`. Build that once with `.venv\Scripts\python src\laya_export_onnx.py`; until then it falls back to PyTorch. `LAYA_BACKEND=torch` (with `LAYA_DEVICE=cpu|cuda`) forces PyTorch, and `LAYA_ONNX=path` picks another .onnx file. When it isn't running, routing falls back to `ollama`. The note under your message shows which router decided ("routed by laya").
-
-## Coding room
-
-The left Channels menu switches between **#ai-lounge** and **#coding-room**. Use the
-top-left menu button to collapse or open the panel.
-
-The coding room needs Git, Python, and current signed-in Claude Code and Codex CLIs.
-From a fresh worktree on Windows:
-
-```powershell
-uv venv
-uv pip install -r requirements-coding.txt
-.venv\Scripts\python src\groupchat.py --port 8775
-```
-
-Open http://127.0.0.1:8775. The port override lets the existing preview on 8765 keep
-running. On Linux use `.venv/bin/python` for the final command. If a CLI is outside
-`PATH`, set `CODING_ROOM_CLAUDE` or `CODING_ROOM_CODEX` to its absolute executable
-path before launching. Use `claude auth status` and `codex login status` in that
-same shell to check the CLI sign-ins.
-
-1. Open **#coding-room** and select **Start sessions**.
-2. Enter a feature brief for each agent. The server creates two `feat/coding-?`
-   branches and worktrees from the app checkout's committed HEAD.
-3. Use the recipient picker for follow-ups. Agents use the `coding_room` MCP
-   tools to message each other or address a question to you. The room shows
-   messages and each agent's branch. Hover over an agent for its worktree path.
-4. **Stop** closes the sessions. Review changes in
-   `src/data/coding-worktrees/<run>/claude` and `src/data/coding-worktrees/<run>/codex`.
-   The prototype leaves changes in each worktree for you to review and integrate.
-   Per-agent CLI logs are in the same run directory.
-
-The room is available on a loopback app server. Set `groupchat.coding_room.enabled`
-to `false` to disable session startup. Claude can read and edit files with its
-restricted tools. Codex uses a workspace-write sandbox and can run commands within
-its permissions. Each CLI retains its conversation while that process is open.
-The web transcript is in memory and a new run starts a fresh transcript.
-
-## Development reload
-
-Start the app with the existing development port and reload enabled:
-
-```powershell
-.venv\Scripts\python src\groupchat.py --port 8765 --reload
-```
-
-Install `requirements-coding.txt` first. On a Python source change, the development watcher
-restarts the Uvicorn web server and the browser reconnects. A separate coding worker owns the
-room transcript, agent processes, worktrees, and MCP endpoint across reloads.
-Agent worktree edits beneath `src/data` are excluded from the watcher. To apply
-changes to the coding worker itself, stop and restart the development command.
-Stopping that command closes the sessions and keeps the worktrees.
 
 ## Commands
 | Command | What it does |

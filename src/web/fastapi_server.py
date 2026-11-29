@@ -1,7 +1,7 @@
-"""Group chat HTTP layer using FastAPI + uvicorn (installed in the project's .venv).
+"""Team room HTTP layer using FastAPI + uvicorn (installed in the project's .venv).
 
-Serves the page, the JSON API and server-sent events, with request validation and
-auto-generated API docs at /docs.
+Serves the page, the JSON API, server-sent events and the loopback callbacks the coding agents'
+room tools use, with request validation and auto-generated API docs at /docs.
 """
 
 import asyncio
@@ -9,10 +9,8 @@ import json
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, StreamingResponse
-from pydantic import BaseModel
-
-from .coding_routes import coding_routes
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
 
 class SendBody(BaseModel):
@@ -28,21 +26,51 @@ class ModeBody(BaseModel):
     mode: str
 
 
-def create_app(service, lifespan=None):
-    app = FastAPI(title="AI group chat", description="You, Claude, ChatGPT and a local model in one room.",
-                  lifespan=lifespan)
+class DirectBody(BaseModel):
+    to: str
+    text: str
 
-    app.include_router(coding_routes(service.coding_room, service.port))
+
+class AgentBody(BaseModel):
+    id: str
+
+
+class ResetBody(BaseModel):
+    channel: str | None = None  # None = the room, "dm:<agent>" = that agent's inbox
+
+
+class AgentMessage(BaseModel):
+    to: str
+    text: str = Field(max_length=12000)
+
+
+class AgentInbox(BaseModel):
+    after: int = Field(default=0, ge=0)
+
+
+def create_app(service):
+    app = FastAPI(title="Team room",
+                  description="You, coding agents (Claude, Codex) and a local model in one room.")
+    hosts = {f"127.0.0.1:{service.port}", f"localhost:{service.port}", f"{service.host}:{service.port}"}
+
+    @app.middleware("http")
+    async def same_origin(request: Request, call_next):
+        # Coding agents act on these messages, so refuse requests started by other websites.
+        origin = request.headers.get("origin")
+        if request.method == "POST" and origin and origin.removeprefix("http://") not in hosts:
+            return JSONResponse({"detail": "Cross-site request refused."}, status_code=403)
+        return await call_next(request)
 
     def call(fn, *args):
         """Run a service call, mapping its errors to HTTP status codes."""
         try:
-            fn(*args)
+            return fn(*args) or {"ok": True}
         except KeyError as e:
             raise HTTPException(404, str(e).strip("'"))
         except ValueError as e:
             raise HTTPException(400, str(e))
-        return {"ok": True}
+        except PermissionError as e:
+            raise HTTPException(403, str(e))
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def index():
@@ -79,8 +107,16 @@ def create_app(service, lifespan=None):
         return call(service.stop)
 
     @app.post("/api/reset")
-    def reset():
-        return call(service.reset)
+    def reset(body: ResetBody | None = None):
+        return call(service.reset, body.channel if body else None)
+
+    @app.post("/api/direct")
+    def direct(body: DirectBody):
+        return call(service.direct, body.to, body.text)
+
+    @app.post("/api/agents/stop")
+    def stop_agent(body: AgentBody):
+        return call(service.stop_agent, body.id)
 
     @app.post("/api/member")
     def member(body: MemberBody):
@@ -94,13 +130,29 @@ def create_app(service, lifespan=None):
     def refresh():
         return call(service.refresh)
 
+    @app.post("/api/agents/end")
+    def end_agents():
+        return call(service.end_agents)
+
+    # Callbacks from the agents' room tools: loopback only, with the session's bearer token.
+
+    def agent_token(request):
+        if (not request.client or request.client.host not in ("127.0.0.1", "::1")
+                or request.headers.get("host") not in hosts):
+            raise HTTPException(403, "Agent callbacks are local to this machine.")
+        return request.headers.get("authorization", "").removeprefix("Bearer ")
+
+    @app.post("/api/agent/send", include_in_schema=False)
+    def agent_send(request: Request, body: AgentMessage):
+        return call(service.agent_send, agent_token(request), body.to, body.text)
+
+    @app.post("/api/agent/inbox", include_in_schema=False)
+    def agent_inbox(request: Request, body: AgentInbox):
+        return call(service.agent_inbox, agent_token(request), body.after)
+
     return app
 
 
-def serve_with_reload(service):
-    from .dev_server import serve_with_reload as run
-    run(service)
-
-
 def serve(service):
-    uvicorn.run(create_app(service), host=service.host, port=service.port, log_level="warning", proxy_headers=False)
+    uvicorn.run(create_app(service), host=service.host, port=service.port, log_level="warning",
+                proxy_headers=False, timeout_graceful_shutdown=2)
