@@ -129,16 +129,14 @@ The chat server does **not** start Laya itself. If Laya isn't running, routing f
   2. The group chat.
   3. Free-for-all mode, typing bubbles and sender tags.
   4. Addressee routing, with the swappable routers and the Laya ONNX service.
-
-  There are no other branches.
-- **Branch `feat/fastapi-backend`** (not yet merged): the chat engine split from the web layer, which is now FastAPI only (the standard-library server was removed).
+  5. The FastAPI backend: the chat engine split from the web layer, which is now FastAPI only (the standard-library server was removed).
 - **Not yet verified:** that the 8-bit ONNX Laya answers like the PyTorch version.
 
 ## Future plans (agreed or proposed, roughly in priority order)
 1. **Per-agent usage panel** in the group chat: the relay logs each call per member (requests, response time, errors, tokens where reported). Subscription billing pages don't show per-call usage.
 2. **Member badges:** how each member connects and how it's billed (local, subscription, API), filled in from config, not from what the models say about themselves.
 3. **Laya accuracy:** fine-tune it on the owner's own chat-addressing examples (its model card's recommendation; it misses cases like "thanks claude. chatgpt can you go next?"). Optionally run it on the GPU.
-4. **Proactive assistant phases**, on the Ubuntu box as an always-on Python service, using the laptop's GPU over Tailscale with `OLLAMA_HOST=0.0.0.0`, private network only:
+4. **Proactive assistant phases**, on the Ubuntu box as an always-on Python service, using the laptop's GPU over Tailscale with `OLLAMA_HOST=0.0.0.0`, private network only. Until then, keep new code portable to this split: addresses come from config, nothing assumes Windows, and everything keeps working when the laptop's Ollama is unreachable.
    - Telegram bot channel (or ntfy for push notifications).
    - Google Calendar and Gmail (read-only, the owner signs in), for morning summaries and deadline reminders.
    - Obsidian vault synced to the box with Syncthing; learning a profile from the notes.
