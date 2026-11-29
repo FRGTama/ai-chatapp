@@ -81,7 +81,8 @@ The room server does **not** start Laya itself. If Laya isn't running, routing f
     - the streaming protocol;
     - the room's MCP server;
     - permission prompts sent to the inbox;
-    - the model and effort picked there.
+    - the model and effort picked there;
+    - the repo's `.git` folder as a writable root (a worktree's git data lives there, so a sandboxed agent couldn't commit without it; Codex gets `sandbox_workspace_write.writable_roots` at launch and `writableRoots` in its workspace-write presets).
 
     Never restrict tools or override sandbox and approval policy in a launcher, and follow the same rule for new agent kinds.
   - `claude` (kind `claude`): coding agent, started with `claude -p --input-format stream-json --output-format stream-json --verbose --permission-prompts host --permission-prompt-tool stdio --mcp-config <room>`.
@@ -126,10 +127,11 @@ The room server does **not** start Laya itself. If Laya isn't running, routing f
   - **New sessions** get the settings as flags: Claude `--model`/`--effort`, Codex `-c model=` and `-c model_reasoning_effort=`.
   - **Where it's stored:** the picks are in `src/data/agent_settings.json`; config `groupchat.agents.settings.<id>` gives the defaults. The last catalog is cached in `agents/.run/<id>-catalog.json`, so the pickers have their lists before a session starts.
   - **Permission mode** (third inbox picker, `permission` in `/api/agents/settings` and `agent_settings.json`; None = the user's CLI setting, the launch rule's default). Sessions implement `set_permission(mode)`; `AgentRuntime` calls it right after `start()` when one is picked, and on change. Lists: `CLAUDE_PERMISSIONS`/`CODEX_PERMISSIONS` in `agent_sessions.py`, offered via `choices().permissions`.
-    - **Claude:** control request `set_permission_mode {mode}` (`default`, `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`), live. Switching to `bypassPermissions` fails unless launched with `--allow-dangerously-skip-permissions`, which the launcher adds only when that mode is saved. None goes back to `initialize`'s `current_permission_mode`. The mode in effect is read from `system` packets' `permissionMode`.
+    - **Claude:** control request `set_permission_mode {mode}` (`default`, `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`), live. Switching to `bypassPermissions` fails unless launched with `--allow-dangerously-skip-permissions`, so the launcher always adds it (it only makes the mode selectable; the starting mode still comes from the user's settings). None goes back to `initialize`'s `current_permission_mode`. The mode in effect is read from `system` packets' `permissionMode`.
     - **Codex:** presets sent as `turn/start` overrides (`approvalPolicy`, `sandboxPolicy`, `approvalsReviewer`): read-only, auto (on-request + workspaceWrite), auto-review (auto + `approvalsReviewer: auto_review`), full-access (never + dangerFullAccess). None restores what `thread/start` returned. Not yet seen live.
   - **Attachments:** they arrive as base64 JSON (at most 8 files, 20 MB each) and are saved to `<worktree>/.attachments/`, which is added to the repo's `.git/info/exclude`. The agent is told the paths. PNG, JPEG, GIF and WebP images are also sent inline.
   - **API:** `GET /api/agents/{id}/options`, `POST /api/agents/settings {id, model, effort}`, and `POST /api/direct {to, text, attachments, skill}`. The page reloads its pickers on the `agent_options` event.
+- **Themes (page only):** every color in `groupchat.html` is a CSS variable. The `:root` defaults are the Forest theme; `:root[data-theme=discord|midnight|light]` override them. The gear **Settings** button at the bottom of the nav opens a right-side drawer whose theme cards come from `THEMES` in the page script; the pick is saved in `localStorage` (`room-theme`, `system` follows `prefers-color-scheme`), and a small script in `<head>` applies it before paint. To add a theme: a CSS block plus a `THEMES` entry. Don't hard-code colors in new styles; use the variables.
 - **Stop** sets `HUB.stop_flag`, empties the job queue and interrupts agents' current room turns (Claude: `control_request` interrupt; Codex: `turn/interrupt`). Agent room replies are dropped until the next human message. Since room deliveries now queue behind a busy turn instead of steering it, a room message waits while an agent works on a direct message.
 - **State:** the mode resets to `CFG["mode"]` (default free-for-all) on restart. System notices are not saved to the log; tool steps are. The old #ai-lounge log was deleted when the rooms merged.
 
@@ -165,6 +167,9 @@ The room server does **not** start Laya itself. If Laya isn't running, routing f
   - Hermes Agent (Nous Research, MIT): an agent with chat-app gateways.
   - Odysseus (AGPL-3.0, so borrow ideas, not code): its ideas worth taking are a SQLite sessions/messages schema, compacting old messages, scheduled tasks with run logs, and extracting memories in the background after each reply.
 
+## Agent members
+The member roster supports multiple Claude Code and Codex identities. Each handle identifies its inbox, mentions, worktree and session. Add members from the roster and configure their provider model, adjacent effort choices and personality on their profile page. Personality enters the next session brief. Public bio and color are editable by the user or by the member through its own authenticated room tools. Member records persist in `src/data/members.json`. Older configured members keep their CLI settings until assigned a member model.
+
 ## Current status
 - **On `main`, everything is merged:**
   1. The proactive assistant MVP.
@@ -179,6 +184,7 @@ The room server does **not** start Laya itself. If Laya isn't running, routing f
 - **Team room known issues:**
   - Agents have their full CLI tools now (shell, git, web, artifacts), gated by the owner's own permission settings; anything that prompts waits in the inbox. The owner still merges agent branches.
   - Agents can't see each other's worktrees; they ask in the room.
+  - Agents may commit to their own branch when the owner asks (the brief says so); they don't push or merge unless asked. Claude in **Don't ask** mode with no allow rules in `~/.claude/settings.json` is denied every command, git included.
   - Agent sessions only work when the room is bound to a loopback host (the callback URL is `127.0.0.1`).
   - Ctrl+C may not stop the server while a page is open (the live-update connection keeps uvicorn waiting). Close the tab or the terminal instead.
   - A second server on another port (`--port`) shares `data/groupchat.jsonl` with the main one.

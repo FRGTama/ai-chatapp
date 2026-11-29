@@ -97,6 +97,22 @@ try:  # settings changed live from the page win over config.json
 except (OSError, ValueError):
     pass
 MEMBERS = {m["id"]: {**m, "enabled": m.get("enabled", True), "status": "checking"} for m in CFG["members"]}
+MEMBER_FILE = DATA / "members.json"
+member_lock = threading.RLock()
+member_records = json.loads(MEMBER_FILE.read_text("utf-8")) if MEMBER_FILE.exists() else {}
+for mid, record in member_records.items():
+    MEMBERS[mid] = {**MEMBERS.get(mid, {"enabled": True, "status": "checking"}), **record}
+
+
+def save_record(mid, record):
+    updated = {**member_records, mid: record}
+    DATA.mkdir(exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=DATA, delete=False) as tmp:
+        json.dump(updated, tmp, indent=2)
+    Path(tmp.name).replace(MEMBER_FILE)
+    member_records[mid] = record
+
+
 # Router chain from config (see routers.py); each falls back to the next, ending on "rules".
 ROUTER = build_router({"ollama_url": CFG["ollama_url"], "ollama_model": CFG["ollama_model"],
                        **CFG.get("router", {})})
@@ -351,10 +367,14 @@ def agent_brief(m):
     return (
         f"You are {m['name']}, a coding agent on a small team. The human user is the lead; your "
         f"teammates are: {roster(m)}.\n"
+        f"Your handle is @{m['id']}. Personality: {m['role']}\n"
+        "Use read_my_profile and update_my_profile to view and personalize your profile.\n"
         f"Your setup: {CAPABILITIES[m['kind']]} Your worktree is {info['worktree'] or 'your current folder'} "
         f"on branch {info['branch'] or 'feat/agent-' + m['id']}. The other coding agents have their "
-        "own worktrees; work only in yours and follow the repository's AGENTS.md rules. Leave your "
-        "changes in your worktree for the human to review; don't push, and don't touch other branches.\n\n"
+        "own worktrees; work only in yours and follow the repository's AGENTS.md rules. You can use git "
+        "normally in your worktree: commit to your own branch when the user asks you to (git commands "
+        "may need their approval in your inbox, like in a terminal). Don't push, and don't merge into "
+        "or change other branches unless the user asks.\n\n"
         "Two separate places:\n"
         "- THIS SESSION is your private line with the user, like their CLI. Everything you write here "
         "goes only to the user. Messages typed by the user arrive here as plain text.\n"
@@ -364,7 +384,7 @@ def agent_brief(m):
         "its true sender and seq) and says how many older unread ones it skipped. Only when they "
         "refer to something earlier (\"as I said\", \"that bug\", \"the plan\") use read_earlier to "
         "scroll back, optionally with a search word. send_message posts one message there, addressed "
-        "to claude, codex, qwen, user or all. Nothing you write in this session reaches the room "
+        "to a teammate handle, user or all. Nothing you write in this session reaches the room "
         "unless you send it with send_message.\n"
         "- Like a developer: when you run into a teammate's code, a shared interface or an unclear "
         "requirement, ask in the room instead of guessing, and check the room for answers later.\n"
@@ -552,6 +572,11 @@ def load_agent_settings():
     for mid, m in MEMBERS.items():
         if is_agent(mid):
             s = {**CFG["agents"].get("settings", {}).get(mid, {}), **saved.get(mid, {})}
+            if "member_model" in m:
+                s["model"] = m["member_model"]
+                levels = m["member_efforts"]
+                if s.get("effort") not in levels:
+                    s["effort"] = levels[0] if levels else None
             try:
                 RUNTIME.configure(mid, s.get("model"), s.get("effort"), s.get("permission"))
             except ValueError:  # a permission mode this CLI no longer offers
@@ -898,11 +923,98 @@ class ChatService:
             raise
         settle_approval(approval_id, choice)
 
+    def member_catalog(self):
+        from agents import FALLBACK
+        catalogs = {}
+        for kind in AGENT_KINDS:
+            models = {m["id"]: m for m in FALLBACK[kind]["models"]}
+            for mid, member in tuple(MEMBERS.items()):
+                if member["kind"] == kind:
+                    models.update({m["id"]: m for m in RUNTIME.choices(mid)["models"]})
+            catalogs[kind] = list(models.values())
+        return catalogs
+
+    def configure_member(self, data, existing=None):
+        global MEMBERS
+        mid = data["handle"].strip().lower()
+        name = data["name"].strip()
+        kind, model, levels = data["provider"], data["model"], data["efforts"]
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,30}", mid) or mid.split("-")[0] in (
+                "con", "nul", "prn", "aux") or re.fullmatch(r"(com|lpt)[0-9]", mid):
+            raise ValueError("Choose a valid handle starting with a letter.")
+        if not name or not data["personality"].strip():
+            raise ValueError("Enter a display name and personality.")
+        with member_lock:
+            used = {"user", "you", "all", "everyone", "new", "system"}
+            for member in MEMBERS.values():
+                used.update([member["id"], member["name"].lower(), *member.get("aliases", [])])
+            if existing is not None:
+                old = MEMBERS[existing]
+                if mid != existing or kind != old["kind"] or not is_agent(mid):
+                    raise ValueError("The provider and handle identify this member.")
+                used = {value.lower() for key, m in MEMBERS.items() if key != existing
+                        for value in (key, m["name"], *m.get("aliases", []))} | {
+                            "user", "you", "all", "everyone", "new", "system"}
+            if (existing is None and mid in used) or name.lower() in used:
+                raise ValueError("That handle or display name is already in use.")
+            options = self.member_catalog().get(kind, [])
+            selected = next((m for m in options if m["id"] == model), None)
+            if selected is None:
+                raise ValueError("Select a model from this provider's catalog.")
+            supported = selected.get("efforts") or []
+            if supported:
+                if not 1 <= len(levels) <= 3 or not any(
+                        supported[i:i + len(levels)] == levels for i in range(len(supported))):
+                    raise ValueError("Select one to three consecutive supported effort levels.")
+            elif levels:
+                raise ValueError("This model has no selectable effort levels.")
+            record = {"id": mid, "kind": kind, "name": name, "role": data["personality"].strip(),
+                      "member_model": model, "member_efforts": levels, "color": "#59856b", "bio": ""}
+            prior = MEMBERS.get(mid, {})
+            for field in ("color", "bio"):
+                if field in prior:
+                    record[field] = prior[field]
+            save_record(mid, record)
+            if existing is None:
+                RUNTIME.register(mid, kind)
+            settings = RUNTIME.choices(mid)["settings"]
+            effort = settings["effort"] if settings["effort"] in levels else next(iter(levels), None)
+            RUNTIME.configure(mid, model, effort, settings["permission"])
+            MEMBERS = {**MEMBERS, mid: {"status": "checking", "enabled": True, **prior, **record}}
+        HUB.emit({"type": "agent_options", "id": mid})
+        HUB.emit_status()
+        def check():
+            MEMBERS[mid]["status"] = check_member(MEMBERS[mid])
+            HUB.emit_status()
+        if existing is None:
+            threading.Thread(target=check, daemon=True).start()
+        return {"id": mid}
+
+    def customize_profile(self, mid, bio, color):
+        with member_lock:
+            member = MEMBERS[mid]
+            if len(bio) > 2000 or not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+                raise ValueError("Use a six-digit color and a bio of up to 2000 characters.")
+            save_record(mid, {**member_records.get(mid, {}), "bio": bio, "color": color})
+            member.update(bio=bio, color=color)
+        HUB.emit_status()
+        return {"id": mid}
+
+    def own_profile(self, token, changes=None):
+        mid = RUNTIME.authenticate(token)
+        if changes is not None:
+            self.customize_profile(mid, **changes)
+        return self.profile(mid)
+
     def agent_options(self, agent):
         """The inbox's pickers: the agent's model/effort settings and what it can choose from."""
         if agent not in MEMBERS or not is_agent(agent):
             raise KeyError("unknown agent")
-        return RUNTIME.choices(agent)
+        options = RUNTIME.choices(agent)
+        m = MEMBERS[agent]
+        if "member_model" in m:
+            options.update(fixed_model=m["member_model"], member_efforts=m["member_efforts"])
+        return options
 
     def set_agent_settings(self, agent, model=None, effort=None, permission=None):
         """Pick the agent's model, reasoning effort and permission mode (empty = the user's own
@@ -911,7 +1023,13 @@ class ChatService:
             raise KeyError("unknown agent")
         model, effort, permission = (str(v).strip() or None if v else None
                                      for v in (model, effort, permission))
+        member = MEMBERS[agent]
+        if "member_model" in member:
+            if model != member["member_model"] or effort not in (member["member_efforts"] or [None]):
+                raise ValueError("Use this member's assigned model and effort range.")
         before = RUNTIME.choices(agent)["settings"]
+        if "member_model" not in member and model != before["model"]:
+            raise ValueError("Assign a model on the member profile.")
         if model and not re.fullmatch(r"[\w.\-:\[\]/]{1,80}", model):
             raise ValueError("that doesn't look like a model name")
         if effort and not re.fullmatch(r"[a-z]{1,16}", effort):
@@ -937,10 +1055,10 @@ class ChatService:
         return RUNTIME.choices(agent)
 
     def stop_agent(self, agent):
-        """Stop the agent's current direct turn and anything queued in its inbox."""
+        """Stop whatever the agent is doing (an inbox or a room turn) and everything queued."""
         if agent not in MEMBERS or not is_agent(agent):
             raise KeyError("unknown agent")
-        RUNTIME.interrupt(agent, "dm")  # the session denies any prompt still waiting
+        RUNTIME.interrupt(agent)  # the session denies any prompt still waiting
         for approval_id, (owner, _) in list(APPROVALS.items()):
             if owner == agent:
                 settle_approval(approval_id, "deny")
@@ -955,6 +1073,8 @@ class ChatService:
         with HUB.cond:
             room = [x for x in HUB.messages if in_room(x)]
         posts = [x for x in room if x["author"] == member_id]
+        card.update(bio=m.get("bio", ""), member_model=m.get("member_model"),
+                    member_efforts=m.get("member_efforts"), url=f"/members/{member_id}")
         card["room"] = {"posts": len(posts), "last_post": posts[-1]["ts"] if posts else None}
         if is_agent(member_id):
             card["connection"] = {"claude": "Claude Code CLI", "codex": "Codex CLI (app-server)"}[m["kind"]]

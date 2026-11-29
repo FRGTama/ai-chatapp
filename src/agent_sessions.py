@@ -68,9 +68,10 @@ CLAUDE_PERMISSIONS = [
     {"id": "acceptEdits", "name": "Accept edits", "description": "Edits files without asking; asks for commands"},
     {"id": "plan", "name": "Plan", "description": "Reads and plans only; changes nothing"},
     {"id": "auto", "name": "Auto", "description": "A safety check approves routine actions; asks for risky ones"},
-    {"id": "dontAsk", "name": "Don't ask", "description": "Never asks; denies what isn't pre-allowed"},
+    {"id": "dontAsk", "name": "Don't ask (deny)",
+     "description": "Never asks; silently denies anything your settings don't pre-allow"},
     {"id": "bypassPermissions", "name": "Bypass permissions",
-     "description": "Never asks and allows everything (from a new session)"},
+     "description": "Never asks and allows everything"},
 ]
 # Codex presets, sent as turn/start overrides (approval policy, sandbox, approvals reviewer).
 CODEX_PRESETS = {
@@ -353,7 +354,10 @@ class ClaudeSession(Session):
         what = self.controls.pop(reply.get("request_id"), None)
         if reply.get("subtype") == "error":
             if what not in (None, "interrupt", "initialize"):
-                self.on_event("warning", f"Couldn't set {what}: {reply.get('error')}")
+                error = str(reply.get("error"))
+                if "dangerously-skip-permissions" in error:  # a session started before the room allowed it
+                    error = "this session was started without it. Click End sessions and try again."
+                self.on_event("warning", f"Couldn't set {what}: {error}")
             return
         body = reply.get("response") or {}
         if what and what.startswith("the permission mode") and body.get("mode"):
@@ -426,6 +430,7 @@ class CodexSession(Session):
         self.overrides = {}  # model/effort sent with each turn/start
         self.policy = {}  # permission overrides sent with each turn/start
         self.base_policy = None  # the user's own config, from thread/start
+        self.writable_roots = []  # set by the runtime: the repo's .git, so it can commit
 
     def start(self):
         self.request("initialize", {"clientInfo": {
@@ -458,6 +463,9 @@ class CodexSession(Session):
         with self.lock:
             if mode in CODEX_PRESETS:
                 self.policy = {"approvalsReviewer": "user", **CODEX_PRESETS[mode]}
+                sandbox = self.policy["sandboxPolicy"]
+                if sandbox["type"] == "workspaceWrite" and self.writable_roots:
+                    self.policy["sandboxPolicy"] = {**sandbox, "writableRoots": list(self.writable_roots)}
             else:
                 self.policy = dict(self.base_policy or {})
         self.on_event("meta", {"permission": mode})

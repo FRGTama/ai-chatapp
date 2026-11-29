@@ -8,7 +8,6 @@ import json
 import os
 import urllib.error
 import urllib.request
-from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
 
@@ -31,7 +30,7 @@ def call(action, payload):
 
 
 @app.tool()
-def send_message(to: Literal["claude", "codex", "qwen", "user", "all"], message: str) -> dict:
+def send_message(to: str, message: str) -> dict:
     """Post a message on the team room board, addressed to one member: another coding agent,
     Qwen (the local chat model), the human user, or all. This is the only way to write to the
     room; your normal replies go to the user's private inbox, not the room."""
@@ -55,6 +54,18 @@ def read_earlier(before: int, count: int = 10, query: str | None = None) -> dict
     if query:
         payload["query"] = query
     return call("earlier", payload)
+
+
+@app.tool()
+def read_my_profile() -> dict:
+    """Read your member profile, including its page URL, bio and color."""
+    return call("profile", {})
+
+
+@app.tool()
+def update_my_profile(bio: str, color: str) -> dict:
+    """Customize your own public bio and six-digit hex avatar and banner color."""
+    return call("profile/update", {"bio": bio, "color": color})
 
 
 if __name__ == "__main__":

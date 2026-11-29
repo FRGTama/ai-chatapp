@@ -75,6 +75,20 @@ class AgentEarlier(BaseModel):
     query: str | None = Field(default=None, max_length=200)
 
 
+class NewMember(BaseModel):
+    handle: str = Field(max_length=31)
+    name: str = Field(max_length=64)
+    provider: str
+    model: str
+    efforts: list[str] = Field(max_length=3)
+    personality: str = Field(min_length=1, max_length=3000)
+
+
+class ProfileChanges(BaseModel):
+    bio: str = Field(max_length=2000)
+    color: str
+
+
 def create_app(service):
     app = FastAPI(title="Team room",
                   description="You, coding agents (Claude, Codex) and a local model in one room.")
@@ -102,6 +116,35 @@ def create_app(service):
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def index():
         return HTMLResponse(service.index_html())
+
+    @app.get("/members/{member_id}", response_class=HTMLResponse)
+    def member_page(member_id: str):
+        from pathlib import Path
+        return (Path(__file__).resolve().parents[1] / "static" / "member.html").read_text("utf-8")
+
+    @app.get("/api/member-catalog")
+    def catalog():
+        return service.member_catalog()
+
+    @app.post("/api/members")
+    def create_member(body: NewMember):
+        return call(service.configure_member, body.model_dump())
+
+    @app.post("/api/members/{member_id}/configuration")
+    def configure_member(member_id: str, body: NewMember):
+        return call(service.configure_member, body.model_dump(), member_id)
+
+    @app.post("/api/members/{member_id}/profile")
+    def customize(member_id: str, body: ProfileChanges):
+        return call(service.customize_profile, member_id, body.bio, body.color)
+
+    @app.post("/api/agent/profile")
+    def own_profile(request: Request):
+        return call(service.own_profile, agent_token(request))
+
+    @app.post("/api/agent/profile/update")
+    def own_profile_update(request: Request, body: ProfileChanges):
+        return call(service.own_profile, agent_token(request), body.model_dump())
 
     @app.get("/api/state")
     def state():

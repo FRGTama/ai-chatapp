@@ -38,7 +38,7 @@ from agent_sessions import (CLAUDE_EFFORTS, CLAUDE_MODELS, CLAUDE_PERMISSIONS, C
 
 BRIDGE = Path(__file__).with_name("room_mcp.py").resolve()
 KEYS = ["ROOM_CALLBACK", "ROOM_TOKEN"]
-TOOLS = ("send_message", "read_messages", "read_earlier")
+TOOLS = ("send_message", "read_messages", "read_earlier", "read_my_profile", "update_my_profile")
 ATTACHMENTS = ".attachments"  # inside each worktree, excluded from git
 # What the inbox offers before a session has reported its own lists.
 FALLBACK = {"claude": {"models": CLAUDE_MODELS, "efforts": CLAUDE_EFFORTS, "skills": []},
@@ -49,7 +49,8 @@ PERMISSIONS = {"claude": CLAUDE_PERMISSIONS, "codex": CODEX_PERMISSIONS}
 # Launchers start each CLI the way the user would in a terminal: their own settings, tools, MCP
 # servers, permission rules and saved sessions. They add only what the room needs to drive it:
 # the streaming protocol, the room's MCP server, permission prompts routed to the inbox, and the
-# model/effort picked there. New agent kinds should follow the same rule. A permission mode is
+# model/effort picked there, plus the repo's .git as a writable folder (a worktree's git data
+# lives there; without it a sandboxed agent can't commit). New agent kinds follow the same rule. A permission mode is
 # applied only when the user picks one in the inbox (the session's set_permission, right after
 # it starts); until then the user's own CLI setting decides.
 
@@ -70,8 +71,9 @@ def claude_launcher(exe, run_dir, agent, settings):
         command += ["--model", settings["model"]]
     if settings.get("effort"):
         command += ["--effort", settings["effort"]]
-    if settings.get("permission") == "bypassPermissions":
-        command += ["--allow-dangerously-skip-permissions"]  # lets set_permission switch to it
+    # Only makes Bypass permissions selectable later (the inbox picker switches live); it
+    # doesn't change the starting mode, which still comes from the user's settings.
+    command += ["--allow-dangerously-skip-permissions"]
     return ClaudeSession, command
 
 
@@ -81,6 +83,8 @@ def codex_launcher(exe, run_dir, agent, settings):
         command += ["-c", f"model={json.dumps(settings['model'])}"]
     if settings.get("effort"):
         command += ["-c", f"model_reasoning_effort={json.dumps(settings['effort'])}"]
+    if settings.get("git_dir"):  # its worktree's git metadata, so it can commit (see start())
+        command += ["-c", f"sandbox_workspace_write.writable_roots={json.dumps([settings['git_dir']])}"]
     settings = {"command": sys.executable, "args": [str(BRIDGE)], "env_vars": KEYS, "required": True}
     for name, value in settings.items():
         command += ["-c", f"mcp_servers.room.{name}={json.dumps(value)}"]
@@ -173,8 +177,7 @@ class AgentRuntime:
         """The agent's worktree, plus its attachments folder (kept out of git for every worktree)."""
         a = self.agents[agent]
         self._worktree(a)
-        common = Path(self._git("rev-parse", "--git-common-dir"))
-        exclude = (common if common.is_absolute() else self.repo / common) / "info" / "exclude"
+        exclude = Path(self._git_common_dir()) / "info" / "exclude"
         lines = exclude.read_text(encoding="utf-8").splitlines() if exclude.exists() else []
         if f"/{ATTACHMENTS}/" not in lines:
             exclude.parent.mkdir(parents=True, exist_ok=True)
@@ -277,12 +280,16 @@ class AgentRuntime:
         token = secrets.token_urlsafe(32)
         env = os.environ.copy()
         env.update(ROOM_CALLBACK=self.callback, ROOM_TOKEN=token)
-        cls, command = LAUNCHERS[a["kind"]](exe, run_dir, agent, a["settings"])
+        # A worktree keeps its git metadata in the main repo's .git, outside the worktree, so
+        # sandboxed agents need it writable to commit (passed to the launcher and the session).
+        git_dir = self._git_common_dir()
+        cls, command = LAUNCHERS[a["kind"]](exe, run_dir, agent, {**a["settings"], "git_dir": git_dir})
         holder = {}
         session = cls(command, a["path"], env, run_dir / f"{agent}.log",
                       lambda kind, text: self._event(agent, holder.get("s"), kind, text),
                       lambda detail: self._exit(agent, holder.get("s"), detail))
         holder["s"] = session
+        session.writable_roots = [git_dir]
         a.update(session=session, token=token, status="starting", stats=new_stats(time.time()))
         a["sessions"] += 1
         session.start()
@@ -378,6 +385,10 @@ class AgentRuntime:
         if not path:
             raise ValueError(f"the {kind} CLI isn't on PATH (or set ROOM_{kind.upper()}_EXE)")
         return path
+
+    def _git_common_dir(self):
+        common = Path(self._git("rev-parse", "--git-common-dir"))
+        return str((common if common.is_absolute() else self.repo / common).resolve())
 
     def _git(self, *args):
         result = subprocess.run(["git", "-C", str(self.repo), *map(str, args)],

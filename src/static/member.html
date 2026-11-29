@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Member · Team room</title>
+<style>
+:root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#111613;color:#edf2ed}
+*{box-sizing:border-box}[hidden]{display:none!important}body{max-width:760px;margin:auto;padding:24px clamp(16px,4vw,42px) 60px}
+a{color:#b9ed9b}header{margin:40px 0 24px}h1{font-size:clamp(30px,6vw,48px);line-height:1.1;letter-spacing:-.05em;margin:8px 0}
+h2{font-size:18px}p{white-space:pre-wrap;overflow-wrap:anywhere}form,article{padding:clamp(18px,4vw,32px);border:1px solid #364139;background:#1a211c;border-radius:16px;margin:14px 0}
+label{display:grid;gap:6px;margin-bottom:18px;color:#c8d3ca;font-size:14px}.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+input,textarea,select,button{font:inherit;border-radius:8px}input,select,textarea{width:100%;padding:10px;color:inherit;background:#101612;border:1px solid #46534a}
+textarea{resize:vertical}input[type=color]{height:44px;width:80px;padding:4px}
+button{border:0;padding:9px 16px;cursor:pointer;color:#172414;background:#b9ed9b;font-weight:600}button:disabled{opacity:.5}
+#avatar{display:grid;place-items:center;width:68px;height:68px;border-radius:20px;font-weight:700;font-size:32px;color:white;text-shadow:0 1px 4px #0008}
+#details,#handleText,small{color:#aebdb2}#status{color:#e9d7af}article{border-top:5px solid var(--member-color,#59856b)}
+@media(max-width:520px){.pair{grid-template-columns:1fr;gap:0}}
+</style></head><body>
+<a href="/">← Team room</a><header><div id="avatar" hidden></div><h1 id="title">Member</h1><div id="handleText"></div></header>
+<form id="create" hidden><div class="pair"><label>Display name<input name="name" required maxlength="64"></label>
+<label>Username handle<input name="handle" required maxlength="31" pattern="[a-z][a-z0-9_\-]*" placeholder="code-reviewer"></label></div>
+<div class="pair"><label>Provider<select id="provider"><option value="claude">Claude Code</option><option value="codex">OpenAI Codex</option></select></label>
+<label>Model<select id="model" required></select></label></div>
+<label>Allowed effort range<select id="range"></select><small id="rangeHelp">Choose up to three adjacent levels. This member starts at the first level.</small></label>
+<label>Personality<textarea name="personality" rows="5" required maxlength="3000" placeholder="How should this member approach problems and respond?"></textarea></label>
+<button>Create member</button></form>
+<article id="identity" hidden><h2>About</h2><p id="bio"></p><div id="details"></div><h2>Personality</h2><p id="role"></p>
+<button type="button" id="edit">Customize profile</button> <button type="button" id="configure" hidden>Member settings</button></article>
+<form id="customize" hidden><h2>Customize profile</h2><label>Bio<textarea name="bio" rows="4" maxlength="2000"></textarea></label>
+<label>Profile color<input name="color" type="color"></label><button>Save profile</button></form>
+<p id="status" role="status"></p>
+<script>
+const byId = id => document.getElementById(id);
+const id = decodeURIComponent(location.pathname.split("/").pop());
+const create = byId("create"), customize = byId("customize");
+let catalog = {};
+async function api(path, data) {
+  const response = await fetch(path, data === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)});
+  const result = await response.json();
+  if (!response.ok) throw Error(typeof result.detail === "string" ? result.detail : "Check the entered values.");
+  return result;
+}
+function message(err) { byId("status").textContent = err.message; }
+function renderRange() {
+  const model = catalog[byId("provider").value].find(m => m.id === byId("model").value);
+  const levels = model?.efforts || [], picker = byId("range");
+  picker.replaceChildren();
+  for (let i = 0; i < levels.length; i++) {
+    for (let n = 1; n <= 3 && i+n <= levels.length; n++) {
+      const slice = levels.slice(i,i+n);
+      picker.add(new Option(slice.join(" · "), JSON.stringify(slice)));
+    }
+  }
+  if (!levels.length) picker.add(new Option("Provider default","[]"));
+  picker.disabled = !levels.length;
+  create.querySelector("button").disabled = !model;
+  byId("status").textContent = model ? "" : "Start an existing agent of this provider to load its model catalog.";
+}
+function renderModels() {
+  const models = catalog[byId("provider").value];
+  byId("model").replaceChildren(...models.map(m => new Option(m.name || m.id,m.id)));
+  renderRange();
+}
+async function showProfile() {
+  const p = await api("/api/members/"+encodeURIComponent(id)+"/profile");
+  document.title = p.name+" · Team room";
+  byId("title").textContent = p.name;
+  byId("handleText").textContent = "@"+p.id;
+  const avatar = byId("avatar");
+  avatar.textContent = Array.from(p.name)[0]; avatar.hidden=false; avatar.style.backgroundColor=p.color;
+  byId("identity").style.setProperty("--member-color",p.color);
+  byId("bio").textContent = p.bio || "No bio yet.";
+  byId("role").textContent = p.role;
+  byId("details").textContent = [p.connection,p.member_model || p.stats?.model,(p.member_efforts || []).join(" · ")].filter(Boolean).join(" / ");
+  customize.elements.bio.value=p.bio; customize.elements.color.value=p.color;
+  byId("identity").hidden=false;
+  byId("configure").hidden=!p.agent;
+  byId("configure").onclick=async()=>{
+    try {
+      catalog=await api("/api/member-catalog");
+      create.elements.name.value=p.name; create.elements.handle.value=p.id; create.elements.handle.readOnly=true;
+      create.elements.personality.value=p.role;
+      byId("provider").value=p.kind; byId("provider").disabled=true; renderModels();
+      if(p.member_model){byId("model").value=p.member_model; renderRange();
+        const selected=JSON.stringify(p.member_efforts || []);
+        if([...byId("range").options].some(o=>o.value===selected)) byId("range").value=selected;
+      }
+      create.querySelector("button").textContent="Save member settings"; create.hidden=false; create.elements.name.focus();
+    }catch(err){message(err);}
+  };
+}
+byId("edit").onclick=()=>{customize.hidden=false;customize.elements.bio.focus();};
+byId("provider").onchange=renderModels; byId("model").onchange=renderRange;
+create.onsubmit=async e=>{
+  e.preventDefault();
+  const button=create.querySelector("button"); button.disabled=true;
+  try {
+    const result=await api(id==="new" ? "/api/members" : "/api/members/"+encodeURIComponent(id)+"/configuration",{...Object.fromEntries(new FormData(create)),provider:byId("provider").value,
+      model:byId("model").value,efforts:JSON.parse(byId("range").value)});
+    location.assign("/members/"+encodeURIComponent(result.id));
+  } catch(err){message(err);button.disabled=false;}
+};
+customize.onsubmit=async e=>{
+  e.preventDefault();
+  try { await api("/api/members/"+encodeURIComponent(id)+"/profile",Object.fromEntries(new FormData(customize)));
+    await showProfile(); customize.hidden=true; byId("status").textContent="Profile saved.";
+  } catch(err){message(err);}
+};
+async function init(){
+  if(id==="new"){byId("title").textContent="Add a member"; catalog=await api("/api/member-catalog");renderModels();create.hidden=false;}
+  else await showProfile();
+}
+init().catch(message);
+</script></body></html>
