@@ -37,6 +37,7 @@ src/
   agents.py            AgentRuntime: one long-running CLI session + Git worktree per coding agent
   agent_sessions.py    CLI adapters: Claude stream-json, Codex app-server (deliver/interrupt/close)
   room_mcp.py          stdio MCP server with the agents' room tools (send_message, read_messages, read_earlier)
+  room_digest.py       rolling digest of older room messages (groupchat.context backend)
   web/fastapi_server.py  HTTP layer on FastAPI + uvicorn; API docs at /docs; agent callbacks
   static/groupchat.html  the room UI (single room)
   routers.py           swappable addressee routers: laya / ollama / rules (chain with fallback)
@@ -133,7 +134,13 @@ The room server does **not** start Laya itself. If Laya isn't running, routing f
   - **API:** `GET /api/agents/{id}/options`, `POST /api/agents/settings {id, model, effort}`, and `POST /api/direct {to, text, attachments, skill}`. The page reloads its pickers on the `agent_options` event.
 - **Themes (page only):** every color in `groupchat.html` is a CSS variable. The `:root` defaults are the Forest theme; `:root[data-theme=discord|midnight|light]` override them. The gear **Settings** button at the bottom of the nav opens a right-side drawer whose theme cards come from `THEMES` in the page script; the pick is saved in `localStorage` (`room-theme`, `system` follows `prefers-color-scheme`), and a small script in `<head>` applies it before paint. To add a theme: a CSS block plus a `THEMES` entry. Don't hard-code colors in new styles; use the variables.
 - **Stop** sets `HUB.stop_flag`, empties the job queue and interrupts agents' current room turns (Claude: `control_request` interrupt; Codex: `turn/interrupt`). Agent room replies are dropped until the next human message. Since room deliveries now queue behind a busy turn instead of steering it, a room message waits while an agent works on a direct message.
-- **State:** the mode resets to `CFG["mode"]` (default free-for-all) on restart. System notices are not saved to the log; tool steps are. The old #ai-lounge log was deleted when the rooms merged.
+- **Room digest** (`groupchat.context`, interface `update(snapshot)` / `current()` / `reset()`):
+  - **Backends:** `window` (the default in `DEFAULTS`; recent messages only) or `rolling_digest` (`room_digest.py`, set in `config.json`). If the backend can't load, `make_context()` falls back to `window`.
+  - **What it is:** one current summary of the room messages older than the `history_messages` window. Each fold takes the previous digest plus the next batch and replaces it (about 300 words). It's saved to `data/groupchat.digest.json` with `through_seq`. Decisions and open questions come first, with their seqs. Only `in_room` messages go in, never inboxes.
+  - **Who gets it:** agents opt in. During a room turn (`RUNTIME.info(agent)["turn"] == "room"`), `read_messages(include_digest=True)` returns it. The first room read of a session that doesn't ask gets a `digest_note` saying a digest exists (`DIGEST_SEEN`, cleared with the session cursor). Inbox turns never get it, so an unrelated mention doesn't pull background into a coding turn. Qwen's `user_prompt` always gets it. The moderator doesn't.
+  - **When it updates:** `HUB.post` calls `update()` after each room message, and `ChatService.start` calls it once at startup. A room reset calls `reset()`. All of these run while holding `HUB.cond`, with the lock order `cond` then `log_lock`, so the log stays in seq order and a snapshot from before a reset can't bring cleared messages back.
+  - **Quality:** digest quality on the real log hasn't been checked.
+- **State:** the mode resets to `CFG["mode"]` (default free-for-all) on restart. System notices are not saved to the log; tool steps are. The whole log is loaded and each message keeps its saved `seq`, so seqs cited by the digest or `read_earlier` stay valid across restarts. The old #ai-lounge log was deleted when the rooms merged.
 
 ### Routers (`routers.py`)
 - **Interface:** `decide(text, names, recent, labels) -> ids`. `ChainRouter` tries each router in order, always ends on `rules`, and reports which one decided ("routed by laya" in the chat).

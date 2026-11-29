@@ -69,6 +69,10 @@ class AgentMessage(BaseModel):
     text: str = Field(max_length=12000)
 
 
+class AgentRead(BaseModel):
+    include_digest: bool = False
+
+
 class AgentEarlier(BaseModel):
     before: int = Field(ge=0)
     count: int = Field(default=10, ge=1, le=30)
@@ -239,8 +243,8 @@ def create_app(service):
         return call(service.agent_send, agent_token(request), body.to, body.text)
 
     @app.post("/api/agent/read", include_in_schema=False)
-    def agent_read(request: Request):
-        return call(service.agent_read, agent_token(request))
+    def agent_read(request: Request, body: AgentRead | None = None):
+        return call(service.agent_read, agent_token(request), bool(body and body.include_digest))
 
     @app.post("/api/agent/earlier", include_in_schema=False)
     def agent_earlier(request: Request, body: AgentEarlier):
