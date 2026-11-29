@@ -78,7 +78,7 @@ It listens on http://127.0.0.1:8766. By default it runs the 8-bit ONNX model fro
 - **Sources (read-only):** recently edited notes in your Obsidian vault (`notes` in `config.json`).
 
 ## Files
-- `config.json` - model, intervals, quiet hours, vault path
+- `config.json` - model, intervals, quiet hours, vault path. It is personal and gitignored: copy `config.example.json` to `config.json` and edit it (the programs fall back to the example when it is missing)
 - `data/profile.md` - facts about you
 - `data/history.jsonl` - conversation log
 - `data/state.json` - proactive-message counters and the last decision

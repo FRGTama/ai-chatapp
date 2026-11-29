@@ -12,8 +12,8 @@ A personal, **local-first AI assistant** built by a university student on modest
 - **Modular and interchangeable, always.** Every component gets a small common interface. The implementation is picked in `src/config.json`, the previous option stays available, and there's a safe fallback (see `src/routers.py` for the pattern). New models, backends, channels or routers must slot in this way.
 - **Don't write or run tests or benchmarks unless asked.** "Skip testing" is the default. A quick check that something starts is fine.
 - **Keep RAM free.** The owner uses the laptop while models run. Prefer models that fit fully on the GPU, and services that can be stopped. Measure RAM when adding something heavy.
-- **Git:** commit only when asked. Work on a `feat/...` branch, never directly on `master`. The owner asks for a fast-forward merge to `master` when ready. Nothing is pushed; there's no remote.
-- **Privacy:** personal data (`src/data/`), model files (`models/`), the venv and secrets are gitignored. Anything in the team room goes to Anthropic and OpenAI. Keep `profile.md` and private notes out of it.
+- **Git:** commit only when asked. Work on a `feat/...` branch, never directly on `master`. The owner asks for a fast-forward merge to `master` when ready. Remote: `origin` = github.com/FRGTama/ai-chatapp; push only when asked.
+- **Privacy:** personal data (`src/data/`), `src/config.json`, `.claude/`, model files (`models/`), the venv and secrets are gitignored. Settings changes that should be shared go in `src/config.example.json`. Anything in the team room goes to Anthropic and OpenAI. Keep `profile.md` and private notes out of it.
 - **Subscriptions, not APIs:** Claude and Codex join through their **official CLIs signed in with the owner's subscriptions**. Never automate the chat websites or use unofficial API wrappers.
 
 ## Hardware and environment
@@ -29,7 +29,7 @@ A personal, **local-first AI assistant** built by a university student on modest
 ## Repository layout
 ```
 AGENTS.md              this file (CLAUDE.md imports it)
-.claude/launch.json    preview servers: "groupchat" (8765) and "laya" (8766)
+.claude/launch.json    (gitignored, local) preview servers: "groupchat" (8765) and "laya" (8766)
 src/
   agent.py             proactive terminal agent (MVP)
   groupchat.py         team room engine (framework-free): members, turn-taking, routing hook,
@@ -42,7 +42,8 @@ src/
   routers.py           swappable addressee routers: laya / ollama / rules (chain with fallback)
   laya_server.py       Laya decision service (runs in .venv), backend onnx|torch
   laya_export_onnx.py  one-off export of Laya to ONNX plus 8-bit quantization -> models/
-  config.json          all settings (model, proactive timings, notes vault, groupchat.router)
+  config.json          all settings (model, proactive timings, notes vault, groupchat.router);
+                       gitignored, copied from config.example.json (the fallback when missing)
   README.md            user-facing usage docs
   data/                (gitignored) profile.md, history.jsonl, state.json, groupchat.jsonl,
                        agents/<id> (agent worktrees), agents/.run (CLI logs, MCP config)

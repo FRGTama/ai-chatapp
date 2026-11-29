@@ -81,7 +81,8 @@ AGENT_KINDS = ("claude", "codex")
 # ------------------------------------------------------------------- config
 
 def load_config():
-    cfg = json.loads((HERE / "config.json").read_text(encoding="utf-8"))
+    path = HERE / "config.json"  # personal, gitignored; the example is the committed template
+    cfg = json.loads((path if path.exists() else HERE / "config.example.json").read_text(encoding="utf-8"))
     gc = {**DEFAULTS, **cfg.get("groupchat", {})}
     gc["ollama_url"] = cfg.get("ollama_url", "http://localhost:11434")
     gc["ollama_model"] = gc.get("ollama_model", cfg.get("model", "qwen3.5:4b"))
