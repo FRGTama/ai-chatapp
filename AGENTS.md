@@ -12,7 +12,7 @@ A personal, **local-first AI assistant** built by a university student on modest
 - **Modular and interchangeable, always.** Every component gets a small common interface. The implementation is picked in `src/config.json`, the previous option stays available, and there's a safe fallback (see `src/routers.py` for the pattern). New models, backends, channels or routers must slot in this way.
 - **Don't write or run tests or benchmarks unless asked.** "Skip testing" is the default. A quick check that something starts is fine.
 - **Keep RAM free.** The owner uses the laptop while models run. Prefer models that fit fully on the GPU, and services that can be stopped. Measure RAM when adding something heavy.
-- **Git:** commit only when asked. Work on a `feat/...` branch, never directly on `master`. The owner asks for a fast-forward merge to `master` when ready. Remote: `origin` = github.com/FRGTama/ai-chatapp; push only when asked.
+- **Git:** commit only when asked. Work on a `feat/...` branch, never directly on `main`. The owner asks for a fast-forward merge to `main` when ready. Remote: `origin` = github.com/FRGTama/ai-chatapp; push only when asked.
 - **Privacy:** personal data (`src/data/`), `src/config.json`, `.claude/`, model files (`models/`), the venv and secrets are gitignored. Settings changes that should be shared go in `src/config.example.json`. Anything in the team room goes to Anthropic and OpenAI. Keep `profile.md` and private notes out of it.
 - **Subscriptions, not APIs:** Claude and Codex join through their **official CLIs signed in with the owner's subscriptions**. Never automate the chat websites or use unofficial API wrappers.
 
@@ -166,7 +166,7 @@ The room server does **not** start Laya itself. If Laya isn't running, routing f
   - Odysseus (AGPL-3.0, so borrow ideas, not code): its ideas worth taking are a SQLite sessions/messages schema, compacting old messages, scheduled tasks with run logs, and extracting memories in the background after each reply.
 
 ## Current status
-- **On `master`, everything is merged:**
+- **On `main`, everything is merged:**
   1. The proactive assistant MVP.
   2. The group chat (now the team room).
   3. Free-for-all mode, typing bubbles and sender tags.
@@ -175,14 +175,14 @@ The room server does **not** start Laya itself. If Laya isn't running, routing f
   6. The coding room (#coding-room): Claude and Codex as persistent coding sessions, each in its own Git worktree, messaging each other through MCP tools. Built in a Codex session; checked with a two-way smoke test (no file edits).
   7. The unified team room: the two rooms merged into one. Claude and Codex are coding agents with their own worktrees, Qwen is a chat member, and the old #ai-lounge history was deleted. Each agent has a private inbox.
   8. Independent inboxes and room: each agent's inbox is its main interface (like its CLI) and the room is a board it reaches only through its tools, with notifications when addressed (`room_notify`). Checked live: an @claude room question was read with `read_messages`, answered with `send_message` and summarized in the inbox. Not yet tried: a Codex notification, agents messaging each other, Stop.
-- **Agent branches are behind:** `feat/agent-claude` and `feat/agent-codex` were created from master before the team room was merged, so their worktrees don't have this code until master is merged into them.
+- **Agent branches are behind:** `feat/agent-claude` and `feat/agent-codex` were created from main before the team room was merged, so their worktrees don't have this code until main is merged into them.
 - **Team room known issues:**
   - Agents have their full CLI tools now (shell, git, web, artifacts), gated by the owner's own permission settings; anything that prompts waits in the inbox. The owner still merges agent branches.
   - Agents can't see each other's worktrees; they ask in the room.
   - Agent sessions only work when the room is bound to a loopback host (the callback URL is `127.0.0.1`).
   - Ctrl+C may not stop the server while a page is open (the live-update connection keeps uvicorn waiting). Close the tab or the terminal instead.
   - A second server on another port (`--port`) shares `data/groupchat.jsonl` with the main one.
-- **Unmerged branch `feat/router-every-message`** (checkpoint `32013e6`, 2026-11-29): sends every message without an @mention to the router chain, not only messages that name someone. Not ready to merge: untrained Laya picks the last speaker whatever the message says, so it needs fine-tuning first (Future plans #3). The details and spot-check results are in that branch's AGENTS.md. Keep developing on `master` and merge `master` into the branch now and then.
+- **Unmerged branch `feat/router-every-message`** (checkpoint `65a500c`, 2026-11-29): sends every message without an @mention to the router chain, not only messages that name someone. Not ready to merge: untrained Laya picks the last speaker whatever the message says, so it needs fine-tuning first (Future plans #3). The details and spot-check results are in that branch's AGENTS.md. Keep developing on `main` and merge `main` into the branch now and then.
 - **Not yet verified:** that the 8-bit ONNX Laya answers like the PyTorch version.
 
 ## Future plans (agreed or proposed, roughly in priority order)

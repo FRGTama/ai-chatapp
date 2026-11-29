@@ -960,7 +960,7 @@ class ChatService:
             card["connection"] = {"claude": "Claude Code CLI", "codex": "Codex CLI (app-server)"}[m["kind"]]
             card["billing"] = "your subscription"
             card["stats"] = RUNTIME.stats(member_id)
-            card["git"] = RUNTIME.git_summary(member_id, CFG["agents"].get("base_branch", "master"))
+            card["git"] = RUNTIME.git_summary(member_id, CFG["agents"].get("base_branch", "main"))
             card["room"]["unread"] = sum(1 for x in room if x["seq"] > LAST_SEEN.get(member_id, 0)
                                          and x["author"] != member_id)
             card["room"]["notify"] = CFG["agents"].get("room_notify", "wake")

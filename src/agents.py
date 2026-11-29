@@ -349,7 +349,7 @@ class AgentRuntime:
         self.on_event(agent, "exit", detail, channel)
         self.on_event(agent, "state", "", None)
 
-    def git_summary(self, agent, base="master"):
+    def git_summary(self, agent, base="main"):
         """The agent's branch compared with `base`, for its profile card. Empty if no worktree."""
         path = self.agents[agent]["path"]
         if not (path / ".git").exists():
