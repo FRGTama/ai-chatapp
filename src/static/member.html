@@ -10,6 +10,7 @@ label{display:grid;gap:6px;margin-bottom:18px;color:#c8d3ca;font-size:14px}.pair
 input,textarea,select,button{font:inherit;border-radius:8px}input,select,textarea{width:100%;padding:10px;color:inherit;background:#101612;border:1px solid #46534a}
 textarea{resize:vertical}input[type=color]{height:44px;width:80px;padding:4px}
 button{border:0;padding:9px 16px;cursor:pointer;color:#172414;background:#b9ed9b;font-weight:600}button:disabled{opacity:.5}
+#remove{background:transparent;border:1px solid #b5524c;color:#f0a49e}#remove:hover{background:#b5524c33}
 #avatar{display:grid;place-items:center;width:68px;height:68px;border-radius:20px;font-weight:700;font-size:32px;color:white;text-shadow:0 1px 4px #0008}
 #details,#handleText,small{color:#aebdb2}#status{color:#e9d7af}article{border-top:5px solid var(--member-color,#59856b)}
 .field{display:grid;gap:6px;margin-bottom:18px;color:#c8d3ca;font-size:14px}
@@ -38,7 +39,7 @@ button{border:0;padding:9px 16px;cursor:pointer;color:#172414;background:#b9ed9b
 <label>Personality<textarea name="personality" rows="5" required maxlength="3000" placeholder="How should this member approach problems and respond?"></textarea></label>
 <button>Create member</button></form>
 <article id="identity" hidden><h2>About</h2><p id="bio"></p><div id="details"></div><h2>Personality</h2><p id="role"></p>
-<button type="button" id="edit">Customize profile</button> <button type="button" id="configure" hidden>Member settings</button></article>
+<button type="button" id="edit">Customize profile</button> <button type="button" id="configure" hidden>Member settings</button> <button type="button" id="remove">Remove member</button></article>
 <form id="customize" hidden><h2>Customize profile</h2><label>Bio<textarea name="bio" rows="4" maxlength="2000"></textarea></label>
 <label>Profile color<input name="color" type="color"></label><button>Save profile</button></form>
 <p id="status" role="status"></p>
@@ -47,8 +48,8 @@ const byId = id => document.getElementById(id);
 const id = decodeURIComponent(location.pathname.split("/").pop());
 const create = byId("create"), customize = byId("customize");
 let catalog = {};
-async function api(path, data) {
-  const response = await fetch(path, data === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)});
+async function api(path, data, method) {
+  const response = await fetch(path, method ? {method} : data === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)});
   const result = await response.json();
   if (!response.ok) throw Error(typeof result.detail === "string" ? result.detail : "Check the entered values.");
   return result;
@@ -102,6 +103,11 @@ async function showProfile() {
   customize.elements.bio.value=p.bio; customize.elements.color.value=p.color;
   byId("identity").hidden=false;
   byId("configure").hidden=!p.agent;
+  byId("remove").onclick=async()=>{
+    if(!confirm(`Remove ${p.name} (@${p.id}) from the team? ${p.agent?"Their session ends and they leave the roster. Their chat history, worktree and branch are kept.":"They leave the roster. Their chat history is kept."}`)) return;
+    try { await api("/api/members/"+encodeURIComponent(p.id), undefined, "DELETE"); location.assign("/"); }
+    catch(err){message(err);}
+  };
   byId("configure").onclick=async()=>{
     try {
       catalog=await api("/api/member-catalog");

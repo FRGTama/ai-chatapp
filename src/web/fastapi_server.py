@@ -102,7 +102,7 @@ def create_app(service):
     async def same_origin(request: Request, call_next):
         # Coding agents act on these messages, so refuse requests started by other websites.
         origin = request.headers.get("origin")
-        if request.method == "POST" and origin and origin.removeprefix("http://") not in hosts:
+        if request.method in ("POST", "DELETE") and origin and origin.removeprefix("http://") not in hosts:
             return JSONResponse({"detail": "Cross-site request refused."}, status_code=403)
         return await call_next(request)
 
@@ -141,6 +141,10 @@ def create_app(service):
     @app.post("/api/members/{member_id}/profile")
     def customize(member_id: str, body: ProfileChanges):
         return call(service.customize_profile, member_id, body.bio, body.color)
+
+    @app.delete("/api/members/{member_id}")
+    def remove_member(member_id: str):
+        return call(service.remove_member, member_id)
 
     @app.post("/api/agent/profile")
     def own_profile(request: Request):

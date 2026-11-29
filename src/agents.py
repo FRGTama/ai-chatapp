@@ -253,6 +253,13 @@ class AgentRuntime:
             session.close()
         self.on_event(agent, "state", "", None)
 
+    def unregister(self, agent):
+        """End the agent's session and forget it (its worktree and branch stay on disk)."""
+        if agent in self.agents:
+            self.close(agent)
+        with self.lock:
+            self.agents.pop(agent, None)
+
     def close_all(self):
         threads = [threading.Thread(target=self.close, args=(agent,)) for agent in self.agents]
         for t in threads:

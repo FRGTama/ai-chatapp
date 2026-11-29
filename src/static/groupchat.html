@@ -454,7 +454,7 @@ const inView = (m) => (m.channel || null) === chanKey();
 const agents = () => members.filter(m => m.agent);
 
 const YOU = { name: "You", color: "#5865f2" };
-const memberById = (id) => id === "you" ? YOU : (members.find(m => m.id === id) || { name: id, color: "#80848e" });
+const memberById = (id) => id === "you" ? YOU : (members.find(m => m.id === id) || { name: id, color: "var(--muted)" });
 const recipientName = (id) => ({ user: "You", all: "Everyone" }[id] || memberById(id).name);
 
 function esc(s) {
@@ -747,6 +747,7 @@ function apply(event) {
       break;
     case "status":
       members = event.members;
+      if (view && !agents().some(a => a.id === view)) { openView(null); break; }  // the member was removed
       renderMembers();
       renderChannels();
       renderLog();

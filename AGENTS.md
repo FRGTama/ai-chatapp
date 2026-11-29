@@ -176,6 +176,7 @@ The room server does **not** start Laya itself. If Laya isn't running, routing f
 
 ## Agent members
 The member roster supports multiple Claude Code and Codex identities. Each handle identifies its inbox, mentions, worktree and session. Add members from the roster and configure their provider model, adjacent effort choices and personality on their profile page. Personality enters the next session brief. Public bio and color are editable by the user or by the member through its own authenticated room tools. Member records persist in `src/data/members.json`. Older configured members keep their CLI settings until assigned a member model.
+Members can be removed from their profile page (`DELETE /api/members/{id}`, `ChatService.remove_member`): the session ends and the record is deleted from `src/data/members.json` (config members get a `{"removed": true}` tombstone there instead, applied at startup). Chat history, the worktree and the `feat/agent-<id>` branch are kept.
 
 ## Current status
 - **On `main`, everything is merged:**

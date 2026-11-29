@@ -104,16 +104,27 @@ MEMBER_FILE = DATA / "members.json"
 member_lock = threading.RLock()
 member_records = json.loads(MEMBER_FILE.read_text("utf-8")) if MEMBER_FILE.exists() else {}
 for mid, record in member_records.items():
+    if record.get("removed"):  # tombstone: a config member the user removed
+        MEMBERS.pop(mid, None)
+        continue
     MEMBERS[mid] = {**MEMBERS.get(mid, {"enabled": True, "status": "checking"}), **record}
 
 
-def save_record(mid, record):
-    updated = {**member_records, mid: record}
+def write_records(updated):
     DATA.mkdir(exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=DATA, delete=False) as tmp:
         json.dump(updated, tmp, indent=2)
     Path(tmp.name).replace(MEMBER_FILE)
+
+
+def save_record(mid, record):
+    write_records({**member_records, mid: record})
     member_records[mid] = record
+
+
+def forget_record(mid):
+    write_records({k: v for k, v in member_records.items() if k != mid})
+    member_records.pop(mid, None)
 
 
 # Router chain from config (see routers.py); each falls back to the next, ending on "rules".
@@ -511,7 +522,9 @@ PENDING = {}  # agent id -> room notifications held for its next turn (room_noti
 
 def on_agent_event(agent, kind, text, channel=None):
     """Everything an agent says goes to its inbox; it posts to the room only with its tools."""
-    m = MEMBERS[agent]
+    m = MEMBERS.get(agent)
+    if m is None:  # removed while its session was ending
+        return
     inbox = {"channel": f"dm:{agent}"}
     if kind == "state":
         info = RUNTIME.info(agent)
@@ -660,7 +673,9 @@ def load_agent_settings():
 def send_to_agent(mid, free=False):
     """Notify an agent that the room addressed it. The room itself never enters its session:
     the agent reads and answers it with its room tools."""
-    m = MEMBERS[mid]
+    m = MEMBERS.get(mid)
+    if m is None:
+        return
     latest = next((x for x in reversed(HUB.messages) if in_room(x) and x["author"] != mid), None)
     if not latest or not agent_ready(m, None):
         return
@@ -733,7 +748,9 @@ def pick_speaker():
 
 def ask_member(mid, free=False):
     """Get one reply from a chat-only member and post it. Returns the reply text, or None."""
-    m = MEMBERS[mid]
+    m = MEMBERS.get(mid)
+    if m is None:
+        return None
     if m["enabled"] and m["status"] != "online":
         m["status"] = check_member(m)
         HUB.emit_status()
@@ -762,7 +779,7 @@ def ask_member(mid, free=False):
 def dispatch(mid, free=False, reply_to=None, budget=True):
     """Give a member its turn: agents get the new room messages in their session (they reply
     later, on their own); chat members are queued for the worker."""
-    if not MEMBERS[mid]["enabled"] or HUB.stop_flag.is_set():
+    if mid not in MEMBERS or not MEMBERS[mid]["enabled"] or HUB.stop_flag.is_set():
         return
     if budget and CFG["max_ai_replies_per_message"] is not None:  # None = unlimited
         if HUB.budget <= 0:
@@ -846,7 +863,7 @@ def handle_user_message(text):
     HUB.stop_flag.clear()
     HUB.budget = CFG["max_ai_replies_per_message"] or 0
     targets, why = resolve_addressees(text)
-    turn = [mid for mid in (targets or []) if MEMBERS[mid]["enabled"]]
+    turn = [mid for mid in (targets or []) if mid in MEMBERS and MEMBERS[mid]["enabled"]]
     if why in ("named", "thread") and turn:
         names = " and ".join(MEMBERS[mid]["name"] for mid in turn)
         note = " (continuing your conversation)" if why == "thread" else f" · routed by {HUB.last_router}"
@@ -1065,6 +1082,38 @@ class ChatService:
         if existing is None:
             threading.Thread(target=check, daemon=True).start()
         return {"id": mid}
+
+    def remove_member(self, mid):
+        """Take a member off the roster. Its chat history, worktree and branch are kept."""
+        global MEMBERS
+        if mid not in MEMBERS:
+            raise KeyError("unknown member")
+        if len(MEMBERS) <= 1:
+            raise ValueError("Keep at least one member.")
+        HUB.set_typing(mid, False)
+        if is_agent(mid):
+            expire_approvals(mid)
+            if mid in RUNTIME.agents:
+                RUNTIME.unregister(mid)
+        with member_lock:
+            if mid in {m["id"] for m in CFG["members"]}:
+                save_record(mid, {"removed": True})
+            else:
+                forget_record(mid)
+            MEMBERS = {k: v for k, v in MEMBERS.items() if k != mid}
+            if HUB.thread_with == mid:
+                HUB.thread_with = None
+            for state in (LAST_SEEN, LAST_TEXT, PENDING):
+                state.pop(mid, None)
+            DIGEST_SEEN.discard(mid)
+            try:
+                saved = json.loads(AGENT_SETTINGS.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                saved = {}
+            if saved.pop(mid, None) is not None:
+                AGENT_SETTINGS.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+        HUB.emit_status()
+        return {"id": mid, "removed": True}
 
     def customize_profile(self, mid, bio, color):
         with member_lock:
