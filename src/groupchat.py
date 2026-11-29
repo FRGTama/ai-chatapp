@@ -9,7 +9,10 @@ Turn-taking: @mention someone to make them answer, @all for everyone. With no
 mention, the local model picks who should speak. AIs can @mention each other,
 and a per-message reply cap stops them from looping forever.
 
-Standard library only. Run:  python src/groupchat.py   then open http://127.0.0.1:8765
+The chat logic here is framework-free; the HTTP layer lives in src/web/ (FastAPI), chosen by
+"web" in config.
+
+Run:  .venv/Scripts/python src/groupchat.py   then open http://127.0.0.1:8765
 """
 
 import json
@@ -25,9 +28,7 @@ import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 
 from routers import build_router
 
@@ -45,6 +46,8 @@ DEFAULTS = {
     # Who a message naming members (without @) is addressed to. Routers are tried in order;
     # see routers.py. Options: laya_url, laya_threshold, rules_head_words, timeout.
     "router": {"chain": ["ollama", "rules"]},
+    # HTTP layer (src/web/, see WEB_LAYERS). "fastapi" needs fastapi + uvicorn (in .venv).
+    "web": "fastapi",
     "members": [
         {"id": "claude", "name": "Claude", "kind": "claude", "color": "#d97757",
          "aliases": ["claude"],
@@ -544,106 +547,76 @@ def worker():
             HUB.post("system", f"Something went wrong: {e}", "notice")
 
 
-# --------------------------------------------------------------------- http
+# ------------------------------------------------------------- service API
 
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
+class ChatService:
+    """Everything a web layer needs, with no web framework in sight.
 
-    def send_json(self, obj, code=200):
-        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+    Web layers (src/web/*.py) receive one of these and only translate HTTP to these calls,
+    so the framework can be swapped without touching the chat logic.
+    """
 
-    def read_json(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        try:
-            return json.loads(self.rfile.read(n).decode("utf-8") or "{}")
-        except json.JSONDecodeError:
-            return {}
+    host = CFG["host"]
+    port = CFG["port"]
 
-    def do_GET(self):
-        url = urlparse(self.path)
-        if url.path in ("/", "/index.html"):
-            data = (STATIC / "groupchat.html").read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-        elif url.path == "/api/state":
-            with HUB.cond:
-                self.send_json({"messages": HUB.messages[-200:], "members": HUB.members_public(),
-                                "mode": HUB.mode,
-                                "typing": sorted(HUB.typing), "cursor": len(HUB.events)})
-        elif url.path == "/api/events":
-            self.stream_events(url)
-        else:
-            self.send_json({"error": "not found"}, 404)
+    def start(self):
+        WORKDIR.mkdir(exist_ok=True)
+        threading.Thread(target=refresh_status, daemon=True).start()
+        threading.Thread(target=worker, daemon=True).start()
 
-    def stream_events(self, url):
-        q = parse_qs(url.query)
-        cursor = int(self.headers.get("Last-Event-ID") or q.get("since", ["0"])[0] or 0)
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache")
-        self.end_headers()
-        try:
-            while True:
-                with HUB.cond:
-                    if len(HUB.events) <= cursor:
-                        HUB.cond.wait(timeout=15)
-                    new = HUB.events[cursor:]
-                if not new:
-                    self.wfile.write(b": ping\n\n")
-                for ev in new:
-                    cursor += 1
-                    self.wfile.write(f"id: {cursor}\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8"))
-                self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
-            pass
+    def index_html(self):
+        return (STATIC / "groupchat.html").read_bytes()
 
-    def do_POST(self):
-        path = urlparse(self.path).path
-        body = self.read_json()
-        if path == "/api/send":
-            text = str(body.get("text", "")).strip()
-            if not text:
-                return self.send_json({"error": "empty"}, 400)
-            HUB.post("you", text)
-            HUB.jobs.put(text)
-            self.send_json({"ok": True})
-        elif path == "/api/stop":
-            HUB.stop_flag.set()
-            while not HUB.jobs.empty():
-                HUB.jobs.get_nowait()
-            HUB.post("system", "Stopped.", "notice")
-            self.send_json({"ok": True})
-        elif path == "/api/reset":
-            HUB.reset()
-            self.send_json({"ok": True})
-        elif path == "/api/member":
-            m = MEMBERS.get(body.get("id"))
-            if not m:
-                return self.send_json({"error": "unknown member"}, 404)
-            m["enabled"] = bool(body.get("enabled"))
-            HUB.emit_status()
-            self.send_json({"ok": True})
-        elif path == "/api/mode":
-            mode = body.get("mode")
-            if mode not in ("moderated", "free"):
-                return self.send_json({"error": "mode must be 'moderated' or 'free'"}, 400)
-            HUB.mode = mode
-            HUB.emit({"type": "mode", "mode": mode})
-            self.send_json({"ok": True})
-        elif path == "/api/refresh":
-            threading.Thread(target=refresh_status, daemon=True).start()
-            self.send_json({"ok": True})
-        else:
-            self.send_json({"error": "not found"}, 404)
+    def state(self):
+        with HUB.cond:
+            return {"messages": HUB.messages[-200:], "members": HUB.members_public(),
+                    "mode": HUB.mode, "typing": sorted(HUB.typing), "cursor": len(HUB.events)}
+
+    def events_since(self, cursor, timeout=15.0):
+        """Block up to `timeout` s for events after `cursor`. Returns (events, new cursor)."""
+        with HUB.cond:
+            if len(HUB.events) <= cursor:
+                HUB.cond.wait(timeout=timeout)
+            new = HUB.events[cursor:]
+        return new, cursor + len(new)
+
+    def send(self, text):
+        text = str(text or "").strip()
+        if not text:
+            raise ValueError("empty message")
+        HUB.post("you", text)
+        HUB.jobs.put(text)
+
+    def stop(self):
+        HUB.stop_flag.set()
+        while not HUB.jobs.empty():
+            HUB.jobs.get_nowait()
+        HUB.post("system", "Stopped.", "notice")
+
+    def reset(self):
+        HUB.reset()
+
+    def set_member(self, member_id, enabled):
+        if member_id not in MEMBERS:
+            raise KeyError("unknown member")
+        MEMBERS[member_id]["enabled"] = bool(enabled)
+        HUB.emit_status()
+
+    def set_mode(self, mode):
+        if mode not in ("moderated", "free"):
+            raise ValueError("mode must be 'moderated' or 'free'")
+        HUB.mode = mode
+        HUB.emit({"type": "mode", "mode": mode})
+
+    def refresh(self):
+        threading.Thread(target=refresh_status, daemon=True).start()
+
+
+# ------------------------------------------------------------------ web layers
+
+WEB_LAYERS = {
+    "fastapi": "web.fastapi_server",  # needs fastapi + uvicorn (in .venv)
+}
 
 
 def main():
@@ -651,16 +624,21 @@ def main():
         sys.stdout.reconfigure(encoding="utf-8")
     except Exception:
         pass
-    WORKDIR.mkdir(exist_ok=True)
-    threading.Thread(target=refresh_status, daemon=True).start()
-    threading.Thread(target=worker, daemon=True).start()
-    server = ThreadingHTTPServer((CFG["host"], CFG["port"]), Handler)
-    server.daemon_threads = True
-    print(f"group chat running at http://{CFG['host']}:{CFG['port']}  (Ctrl+C to stop)")
+    import importlib
+
+    name = CFG.get("web", "fastapi")
+    if name not in WEB_LAYERS:
+        sys.exit(f"unknown web layer '{name}'; options: {', '.join(WEB_LAYERS)}")
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
+        layer = importlib.import_module(WEB_LAYERS[name])
+    except ImportError as e:
+        sys.exit(f"web layer '{name}' can't load ({e}). Run with the project's .venv: "
+                 ".venv/Scripts/python src/groupchat.py")
+    service = ChatService()
+    service.start()
+    print(f"group chat running at http://{service.host}:{service.port}  "
+          f"(web layer: {name}, Ctrl+C to stop)")
+    layer.serve(service)
 
 
 if __name__ == "__main__":

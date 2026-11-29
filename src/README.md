@@ -13,9 +13,11 @@ A terminal chat agent that runs on Ollama, learns facts about you, and messages 
 ## Group chat (web page)
 A Discord-style room where you, Claude, ChatGPT and the local model talk together.
 ```
-python src/groupchat.py
+.venv\Scripts\python src\groupchat.py
 ```
-Then open http://127.0.0.1:8765.
+Then open http://127.0.0.1:8765. API docs are at http://127.0.0.1:8765/docs.
+
+- **Web layer:** the chat logic in `groupchat.py` has no web framework. The HTTP layer is FastAPI + uvicorn (`src/web/fastapi_server.py`), so run the chat with the `.venv` Python. Another layer can be added in `src/web/` and picked with `"web"` in the `groupchat` section of `config.json`.
 
 - **Members:**
   - **Claude:** joins through the Claude Code CLI (`claude -p`) with no tools, so it can only talk. Sign in once with `claude auth login`.
@@ -70,4 +72,4 @@ It listens on http://127.0.0.1:8766. By default it runs the 8-bit ONNX model fro
 - `data/history.jsonl` - conversation log
 - `data/state.json` - proactive-message counters and the last decision
 
-Everything stays on this computer. Only the Python standard library is used.
+Everything stays on this computer. The proactive agent uses only the Python standard library.

@@ -23,7 +23,7 @@ A personal, **local-first AI assistant** built by a university student on modest
 | **Ubuntu box** (desktop, always on) | Ryzen 5 3400G (no dedicated GPU, Vega 11 integrated), 16 GB DDR4-2400 (mismatched sticks), 224 GB SATA SSD, Docker and Tailscale installed | Planned always-on automation host. Too slow at reading prompts on the CPU for agent work |
 
 - **Ollama** 0.40.x at `localhost:11434`. Models: `qwen3.5:4b` (main), `gemma4:26b` (17 GB, **cannot load**: out of memory; safe to delete).
-- **Python:** the chat server and `agent.py` use **only the standard library** (any Python 3.13). The heavy ML pieces live in **`.venv`** (created from miniconda Python 3.13.5): `laya` 0.5.6, CPU `torch` 2.15, `onnx`, `onnxruntime`, `onnxscript`.
+- **Python:** `agent.py` and the chat logic in `groupchat.py` use **only the standard library** (any Python 3.13); the group chat still runs from `.venv` because its web layer is FastAPI. Everything else lives in **`.venv`** (created from miniconda Python 3.13.5): `fastapi` 0.165 + `uvicorn` 0.55 (the chat's web layer), `laya` 0.5.6, CPU `torch` 2.15, `onnx`, `onnxruntime`, `onnxscript`.
 - **CLIs:** `claude` (Claude Code 2.1.x) and `codex` (codex-cli 0.172), both installed through npm and signed in. Check with `claude auth status` and `codex login status`.
 
 ## Repository layout
@@ -32,7 +32,9 @@ AGENTS.md              this file (CLAUDE.md imports it)
 .claude/launch.json    preview servers: "groupchat" (8765) and "laya" (8766)
 src/
   agent.py             proactive terminal agent (MVP)
-  groupchat.py         group chat server: SSE, turn-taking, members, routing hook
+  groupchat.py         group chat engine (framework-free): members, turn-taking, routing hook,
+                       ChatService facade, main() picks the web layer
+  web/fastapi_server.py  HTTP layer on FastAPI + uvicorn (default); API docs at /docs
   static/groupchat.html  Discord-style UI
   routers.py           swappable addressee routers: laya / ollama / rules (chain with fallback)
   laya_server.py       Laya decision service (runs in .venv), backend onnx|torch
@@ -46,7 +48,7 @@ models/                (gitignored) laya-typed-decisions.onnx (1.6 GB), .int8.on
 ## How to run
 ```powershell
 python src/agent.py --demo                       # proactive agent; --demo = check-ins every minute
-python src/groupchat.py                          # group chat -> http://127.0.0.1:8765
+.venv\Scripts\python src\groupchat.py            # group chat -> http://127.0.0.1:8765 (FastAPI; /docs)
 .venv\Scripts\python src\laya_server.py          # Laya router service -> http://127.0.0.1:8766
 .venv\Scripts\python src\laya_export_onnx.py     # rebuild models/ (takes about 8 min)
 ```
@@ -59,7 +61,14 @@ The chat server does **not** start Laya itself. If Laya isn't running, routing f
 - **Context:** the profile, recent history, recently edited Obsidian notes, and **an explicit list of the coming week's dates**. Without that list the 4B model got weekdays wrong.
 
 ### Group chat (`groupchat.py`)
-- **Server:** stdlib HTTP; server-sent events push messages, typing, status and mode to the page. A single worker thread processes user messages.
+- **Layers:** the engine is framework-free and exposes `ChatService`:
+  - `state`, `events_since(cursor, timeout)`, `send`, `stop`, `reset`, `set_member`, `set_mode`, `refresh`.
+  - It raises `KeyError` (maps to 404) or `ValueError` (maps to 400).
+- **Web layers:** each module in `src/web/` only translates HTTP to those calls through `serve(service)`.
+  - The only layer is FastAPI (`groupchat.web: "fastapi"`). The old standard-library server was removed on purpose; don't bring it back. If FastAPI can't be imported, `main()` exits with a hint to use the `.venv`.
+  - To add a framework, write `src/web/<name>.py` with `serve(service)` and register it in `WEB_LAYERS`.
+  - Web layers must never import `groupchat`: it runs as `__main__`, so importing it creates a second copy with separate state.
+- **Live updates:** server-sent events (`/api/events`, resumable with `Last-Event-ID`) push messages, typing, status and mode to the page. The FastAPI layer runs the blocking `events_since` in `asyncio.to_thread`. A single worker thread processes user messages.
 - **Members** (`DEFAULTS.members`, overridable in config):
   - `claude`: `claude -p --tools "" --no-session-persistence --system-prompt-file ...`, with the prompt on stdin.
   - `chatgpt`: `codex exec -s read-only --skip-git-repo-check --ephemeral -o <file> -c model_reasoning_effort=low -`.
@@ -122,6 +131,7 @@ The chat server does **not** start Laya itself. If Laya isn't running, routing f
   4. Addressee routing, with the swappable routers and the Laya ONNX service.
 
   There are no other branches.
+- **Branch `feat/fastapi-backend`** (not yet merged): the chat engine split from the web layer, which is now FastAPI only (the standard-library server was removed).
 - **Not yet verified:** that the 8-bit ONNX Laya answers like the PyTorch version.
 
 ## Future plans (agreed or proposed, roughly in priority order)
@@ -135,5 +145,6 @@ The chat server does **not** start Laya itself. If Laya isn't running, routing f
    - RSS feeds on the owner's interests, plus the university schedule (an ICS link or a folder).
    - A feedback loop (👍/👎) and approvals before any action.
    - Use the Odysseus-style background memory extraction after replies instead of tool calls during them.
-5. **Messaging between agents** on different machines: plain HTTP first, MQTT (Mosquitto) when there are many agents.
-6. **Storage:** move chat storage from JSONL to SQLite sessions/messages tables, and compact old messages near the context limit.
+5. **Containers for the Ubuntu box only:** a Dockerfile and `docker-compose.yml` for its always-on services (the proactive assistant, Telegram or ntfy, Mosquitto, the scheduler, Laya on the CPU), pointing at the laptop's Ollama over Tailscale. **Don't containerize on the laptop:** Docker Desktop on Windows Home adds a WSL2 virtual machine that holds 1–2 GB+ of RAM, and the group chat needs the CLIs signed in on the host.
+6. **Messaging between agents** on different machines: plain HTTP first, MQTT (Mosquitto) when there are many agents.
+7. **Storage:** move chat storage from JSONL to SQLite sessions/messages tables, and compact old messages near the context limit.
