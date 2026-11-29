@@ -12,6 +12,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
+from .coding_routes import coding_routes
+
 
 class SendBody(BaseModel):
     text: str
@@ -28,6 +30,8 @@ class ModeBody(BaseModel):
 
 def create_app(service):
     app = FastAPI(title="AI group chat", description="You, Claude, ChatGPT and a local model in one room.")
+
+    app.include_router(coding_routes(service.coding_room, service.port))
 
     def call(fn, *args):
         """Run a service call, mapping its errors to HTTP status codes."""
@@ -93,4 +97,4 @@ def create_app(service):
 
 
 def serve(service):
-    uvicorn.run(create_app(service), host=service.host, port=service.port, log_level="warning")
+    uvicorn.run(create_app(service), host=service.host, port=service.port, log_level="warning", proxy_headers=False)

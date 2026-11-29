@@ -1,0 +1,220 @@
+"""Persistent CLI transports for the coding room."""
+
+import json
+import os
+import signal
+import subprocess
+import threading
+
+
+class Session:
+    def __init__(self, command, cwd, env, log_path, on_event, on_exit):
+        self.process_cwd = str(cwd)
+        self.on_event, self.on_exit = on_event, on_exit
+        self.write_lock = threading.Lock()
+        self.closing = threading.Event()
+        with log_path.open("ab") as stderr:
+            self.process = subprocess.Popen(
+                command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=stderr, text=True, encoding="utf-8", errors="replace", bufsize=1,
+                start_new_session=(os.name != "nt"),
+            )
+
+    def start(self):
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def write(self, packet):
+        with self.write_lock:
+            if self.closing.is_set():
+                raise BrokenPipeError("session is closing")
+            self.process.stdin.write(json.dumps(packet, ensure_ascii=False) + "\n")
+            self.process.stdin.flush()
+
+    def _read(self):
+        detail = None
+        try:
+            for line in self.process.stdout:
+                try:
+                    packet = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not self.closing.is_set() and isinstance(packet, dict):
+                    self.handle(packet)
+        except (OSError, ValueError, KeyError) as e:
+            detail = str(e)
+        finally:
+            self.close()
+            self.process.stdout.close()
+            self.on_exit(detail or f"CLI exited ({self.process.returncode})")
+
+    def close(self):
+        with self.write_lock:
+            if self.closing.is_set():
+                return
+            self.closing.set()
+            try:
+                self.process.stdin.close()
+            except OSError:
+                pass
+        try:
+            self.process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            if os.name == "nt":
+                try:
+                    subprocess.run(["taskkill", "/PID", str(self.process.pid), "/T", "/F"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            else:
+                try:
+                    os.killpg(self.process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            try:
+                self.process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                if os.name == "nt":
+                    self.process.kill()
+                else:
+                    try:
+                        os.killpg(self.process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                self.process.wait()
+
+
+class ClaudeSession(Session):
+    def deliver(self, text, priority=False):
+        packet = {"type": "user", "message": {"role": "user", "content": text},
+                  "parent_tool_use_id": None}
+        if priority:
+            packet["priority"] = "next"
+        self.write(packet)
+
+    def handle(self, packet):
+        if packet.get("type") == "system" and packet.get("subtype") == "init":
+            self.on_event("ready", "")
+        if packet.get("type") != "result":
+            return
+        if packet.get("is_error") or packet.get("subtype") != "success":
+            errors = packet.get("errors") or []
+            detail = packet.get("result") or "; ".join(map(str, errors)) or packet.get("subtype")
+            self.on_event("error", str(detail))
+        else:
+            self.on_event("result", packet.get("result", ""))
+
+
+class CodexSession(Session):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.lock = threading.RLock()
+        self.requests = {}
+        self.next_id = 0
+        self.inbox = []
+        self.thread_id = None
+        self.turn_id = None
+        self.starting_turn = False
+        self.last_completed = None
+
+    def start(self):
+        self.request("initialize", {"clientInfo": {
+            "name": "coding_room", "title": "Coding room", "version": "0.1.0",
+        }})
+        super().start()
+
+    def request(self, method, params, original=None):
+        self.next_id += 1
+        self.requests[self.next_id] = (method, original)
+        self.write({"id": self.next_id, "method": method, "params": params})
+
+    @staticmethod
+    def input(text):
+        return [{"type": "text", "text": text}]
+
+    def deliver(self, text, priority=False):
+        with self.lock:
+            if priority and self.turn_id:
+                self.request("turn/steer", {
+                    "threadId": self.thread_id, "expectedTurnId": self.turn_id,
+                    "input": self.input(text),
+                }, original=text)
+            else:
+                self.inbox.append(text)
+                self.advance()
+
+    def advance(self):
+        if not self.thread_id or self.turn_id or self.starting_turn or not self.inbox:
+            return
+        text = "\n\n".join(self.inbox)
+        self.inbox.clear()
+        self.starting_turn = True
+        self.request("turn/start", {"threadId": self.thread_id, "input": self.input(text)})
+
+    def handle(self, packet):
+        event = None
+        with self.lock:
+            method = packet.get("method")
+            if method and "id" in packet:
+                self.write({"id": packet["id"], "error": {
+                    "code": -32601, "message": "This coding room does not handle approval requests",
+                }})
+                return
+            if "id" in packet:
+                event = self.handle_response(packet)
+            elif method == "turn/started":
+                self.turn_id = packet["params"]["turn"]["id"]
+            elif method == "turn/completed":
+                turn = packet["params"]["turn"]
+                self.last_completed = turn["id"]
+                self.turn_id = None
+                if turn.get("status") == "failed":
+                    error = turn.get("error") or {}
+                    event = ("error", error.get("message", "Turn failed"))
+                else:
+                    event = ("idle", "")
+                self.advance()
+            elif method == "item/completed":
+                item = packet["params"]["item"]
+                if item.get("type") == "agentMessage":
+                    event = ("message", item.get("text", ""))
+        if event:
+            self.on_event(*event)
+
+    def handle_response(self, packet):
+        request = self.requests.pop(packet["id"], None)
+        if not request:
+            return None
+        method, original = request
+        error = packet.get("error")
+        if error:
+            if method == "turn/steer":
+                # A turn can end between reading its ID and submitting the message.
+                self.inbox.insert(0, original)
+                self.advance()
+                return None
+            if method == "turn/start":
+                self.starting_turn = False
+                self.turn_id = None
+                self.advance()
+            else:
+                raise ValueError(error.get("message", str(error)))
+            return ("error", error.get("message", str(error)))
+
+        result = packet.get("result", {})
+        if method == "initialize":
+            self.write({"method": "initialized"})
+            self.request("thread/start", {
+                "cwd": self.process_cwd, "sandbox": "workspace-write",
+                "approvalPolicy": "never", "ephemeral": True,
+            })
+        elif method == "thread/start":
+            self.thread_id = result["thread"]["id"]
+            self.advance()
+            return ("ready", "")
+        elif method == "turn/start":
+            self.starting_turn = False
+            turn_id = result["turn"]["id"]
+            if turn_id != self.last_completed:
+                self.turn_id = turn_id
+            self.advance()
+        return None

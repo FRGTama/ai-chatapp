@@ -52,6 +52,43 @@ Laya runs as its own small service in the project's `.venv` (it needs PyTorch), 
 ```
 It listens on http://127.0.0.1:8766. By default it runs the 8-bit ONNX model from `models/`. Build that once with `.venv\Scripts\python src\laya_export_onnx.py`; until then it falls back to PyTorch. `LAYA_BACKEND=torch` (with `LAYA_DEVICE=cpu|cuda`) forces PyTorch, and `LAYA_ONNX=path` picks another .onnx file. When it isn't running, routing falls back to `ollama`. The note under your message shows which router decided ("routed by laya").
 
+## Coding room
+
+The left Channels menu switches between **#ai-lounge** and **#coding-room**. Use the
+top-left menu button to collapse or open the panel.
+
+The coding room needs Git, Python, and current signed-in Claude Code and Codex CLIs.
+From a fresh worktree on Windows:
+
+```powershell
+uv venv
+uv pip install -r requirements-coding.txt
+.venv\Scripts\python src\groupchat.py --port 8775
+```
+
+Open http://127.0.0.1:8775. The port override lets the existing preview on 8765 keep
+running. On Linux use `.venv/bin/python` for the final command. If a CLI is outside
+`PATH`, set `CODING_ROOM_CLAUDE` or `CODING_ROOM_CODEX` to its absolute executable
+path before launching. Use `claude auth status` and `codex login status` in that
+same shell to check the CLI sign-ins.
+
+1. Open **#coding-room** and select **Start sessions**.
+2. Enter a feature brief for each agent. The server creates two `feat/coding-?`
+   branches and worktrees from the app checkout?s committed HEAD.
+3. Use the recipient picker for follow-ups. Agents use the `coding_room` MCP
+   tools to message each other or address a question to you. The room shows
+   messages and each agent?s branch. Hover over an agent for its worktree path.
+4. **Stop** closes the sessions. Review changes in
+   `src/data/coding-worktrees/<run>/claude` and `src/data/coding-worktrees/<run>/codex`.
+   The prototype leaves changes in each worktree for you to review and integrate.
+   Per-agent CLI logs are in the same run directory.
+
+The room is available on a loopback app server. Set `groupchat.coding_room.enabled`
+to `false` to disable session startup. Claude can read and edit files with its
+restricted tools. Codex uses a workspace-write sandbox and can run commands within
+its permissions. Each CLI retains its conversation while that process is open.
+The web transcript is in memory and a new run starts a fresh transcript.
+
 ## Commands
 | Command | What it does |
 |---|---|

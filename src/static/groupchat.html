@@ -13,7 +13,7 @@
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body { background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, "Segoe UI", sans-serif;
-         display: grid; grid-template-columns: 1fr 240px; }
+         display: grid; grid-template-columns: 200px minmax(0, 1fr) 240px; }
   main { display: flex; flex-direction: column; min-width: 0; height: 100vh; }
   header { height: 48px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 16px;
            border-bottom: 1px solid var(--bg-3); box-shadow: 0 1px 0 rgba(0,0,0,.2); }
@@ -89,44 +89,139 @@
   .member .sub { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   aside .tools { margin: 16px 8px 0; display: flex; gap: 6px; flex-wrap: wrap; }
   aside .help { color: var(--faint); font-size: 12px; margin: 14px 8px 0; line-height: 1.5; }
-  @media (max-width: 720px) { body { grid-template-columns: 1fr; } aside { display: none; } }
+
+  [hidden] { display: none !important; }
+  body.channels-collapsed { grid-template-columns: minmax(0, 1fr) 240px; }
+  body.channels-collapsed main header { padding-left: 53px; }
+  #channel-toggle { position: fixed; z-index: 3; left: 10px; top: 7px; width: 34px; height: 34px;
+                    display: grid; place-items: center; padding: 0; }
+  #channel-toggle:hover { background: #404249; color: var(--text); }
+  .menu-icon { display: grid; gap: 4px; }
+  .menu-icon i { display: block; width: 16px; height: 2px; border-radius: 1px; background: currentColor; }
+  .channels { background: var(--bg-2); border-right: 1px solid var(--bg-3); min-width: 0; }
+  .channels-title { height: 48px; margin: 0 0 10px; padding: 0 14px 0 53px; display: flex;
+                    align-items: center; border-bottom: 1px solid var(--bg-3); font-weight: 650; }
+  .channel-list { display: grid; gap: 3px; padding: 0 8px; }
+  .channel-list button { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left;
+                         color: var(--muted); background: transparent; padding: 7px 9px; }
+  .channel-list button:hover, .channel-list button[aria-current="page"] { background: #404249; color: var(--text); }
+  .channel-list b { color: var(--faint); font-size: 18px; line-height: 1; font-weight: 500; }
+  #coding-start { background: var(--accent); white-space: nowrap; }
+  #recipient, .briefs textarea { color: var(--text); background: var(--bg-3); border: 1px solid #4e5058;
+                                 border-radius: 5px; padding: 5px 8px; font: inherit; }
+  #recipient { flex: none; font-size: 13px; max-width: 96px; }
+  #feedback, #start-error { color: #ffacaa; font-size: 13px; margin: 5px 0; }
+  .destination { color: var(--muted); font-size: 12px; margin: 0 0 2px; }
+  button:disabled { cursor: default; opacity: .55; }
+  input:focus-visible, button:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid #a7b0ff; outline-offset: 2px;
+  }
+  dialog { border: 1px solid #4e5058; border-radius: 10px; color: var(--text); background: var(--bg-2);
+           width: min(490px, calc(100vw - 32px)); padding: 22px; }
+  dialog::backdrop { background: #0009; }
+  dialog h2 { margin: 0 0 6px; font-size: 20px; }
+  dialog p { margin: 0 0 14px; color: var(--muted); }
+  .briefs { display: grid; gap: 12px; }
+  .briefs label { display: grid; gap: 5px; font-weight: 600; }
+  .briefs textarea { min-height: 75px; width: 100%; resize: vertical; }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .dialog-actions button[type="submit"] { background: var(--accent); }
+  .member.coder { cursor: default; }
+  @media (max-width: 900px) {
+    body { grid-template-columns: 175px minmax(0, 1fr); }
+    body.channels-collapsed { grid-template-columns: minmax(0, 1fr); }
+    aside { display: none; }
+  }
+  @media (max-width: 550px) {
+    body, body.channels-collapsed { grid-template-columns: minmax(0, 1fr); }
+    main header { padding-left: 53px; padding-right: 8px; gap: 6px; }
+    header .topic, header .hash { display: none; }
+    .modes button { padding: 4px 5px; font-size: 12px; }
+    .channels { position: fixed; z-index: 2; left: 0; top: 0; bottom: 0; width: 172px;
+                box-shadow: 12px 0 32px #0005; }
+    .channels-title { background: var(--bg-2); }
+  }
 </style>
 </head>
 <body>
+<button type="button" class="ghost" id="channel-toggle" aria-label="Collapse channels"
+        aria-controls="channels" aria-expanded="true">
+  <span class="menu-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+</button>
+<nav class="channels" id="channels" aria-label="Channels">
+  <div class="channels-title">Channels</div>
+  <div class="channel-list">
+    <button type="button" data-channel="lounge" aria-current="page"><b aria-hidden="true">#</b> ai-lounge</button>
+    <button type="button" data-channel="coding"><b aria-hidden="true">#</b> coding-room</button>
+  </div>
+</nav>
 <main>
   <header>
-    <span class="hash">#</span><h1>ai-lounge</h1>
-    <span class="topic">You, Claude, ChatGPT and a local model in one room</span>
+    <span class="hash">#</span><h1 id="channel-title">ai-lounge</h1>
+    <span class="topic" id="channel-topic">You, Claude, ChatGPT and a local model in one room</span>
     <span class="spacer"></span>
     <div class="modes" id="modes">
       <button data-mode="moderated" title="With no @mention, the local model picks one AI to answer">Moderated</button>
       <button data-mode="free" title="With no @mention, every AI sees your message and decides for itself whether to reply">Free-for-all</button>
     </div>
+    <button type="button" id="coding-start" hidden>Start sessions</button>
     <button class="danger" id="stop" title="Stop the AIs replying">Stop</button>
   </header>
   <div id="log"></div>
   <footer>
     <div id="typing"></div>
     <div class="composer">
-      <textarea id="input" rows="1" placeholder="Message #ai-lounge" autofocus></textarea>
+      <select id="recipient" aria-label="Recipient" hidden>
+        <option value="all">Both</option>
+        <option value="claude">Claude</option>
+        <option value="codex">Codex</option>
+      </select>
+      <textarea aria-label="Message" id="input" rows="1" placeholder="Message #ai-lounge" autofocus></textarea>
     </div>
-    <div class="hint">Enter to send · Shift+Enter for a new line · <b>@claude</b> <b>@chatgpt</b> <b>@qwen</b> or <b>@all</b> to choose who answers</div>
+    <div id="feedback" role="status" hidden></div>
+    <div class="hint" id="composer-hint">Enter to send · Shift+Enter for a new line · <b>@claude</b> <b>@chatgpt</b> <b>@qwen</b> or <b>@all</b> to choose who answers</div>
   </footer>
 </main>
 <aside>
   <h3>Members</h3>
   <div id="members"></div>
-  <div class="tools">
+  <div class="tools" id="lounge-tools">
     <button id="refresh" class="ghost">Recheck status</button>
     <button id="reset" class="ghost">Clear chat</button>
   </div>
   <p class="help" id="modehelp"></p>
 </aside>
 
+<dialog id="start-dialog" aria-labelledby="start-heading">
+  <form class="briefs" id="briefs">
+    <div>
+      <h2 id="start-heading">Start coding sessions</h2>
+      <p>Claude and Codex each get a new Git worktree from the current commit.</p>
+    </div>
+    <label for="claude-brief">Claude?s feature
+      <textarea id="claude-brief" required maxlength="12000"></textarea>
+    </label>
+    <label for="codex-brief">Codex?s feature
+      <textarea id="codex-brief" required maxlength="12000"></textarea>
+    </label>
+    <div id="start-error" role="alert" hidden></div>
+    <div class="dialog-actions">
+      <button type="button" class="ghost" id="cancel-start">Cancel</button>
+      <button type="submit" id="confirm-start">Start both</button>
+    </div>
+  </form>
+</dialog>
+
 <script>
 const $ = (s) => document.querySelector(s);
 const log = $("#log"), input = $("#input");
 let members = [], messages = [], typing = [];
+const lounge = { members: [], messages: [], typing: [], mode: "moderated" };
+let coding = { enabled: true, phase: "inactive", members: [], messages: [] };
+let channel = "lounge", codingRequest = 0;
+const drafts = { lounge: "", coding: "" };
+const loungeHint = $("#composer-hint").innerHTML;
+const recipientNames = { claude: "Claude", codex: "Codex", user: "You", all: "Both" };
 const YOU = { id: "you", name: "You", color: "#5865f2" };
 
 const memberById = (id) => id === "you" ? YOU : (members.find(m => m.id === id) || { id, name: id, color: "#80848e" });
@@ -168,6 +263,12 @@ const time = (ts) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minu
 function renderMessages() {
   const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 120;
   if (!messages.length) {
+    if (channel === "coding") {
+      log.innerHTML = `<div class="empty"><h2>Welcome to #coding-room</h2>
+        ${coding.enabled ? "Start two coding sessions to assign each agent a feature and follow their discussion."
+                          : "Open the app on its local machine to start coding sessions."}</div>`;
+      return;
+    }
     log.innerHTML = `<div class="empty"><h2>Welcome to #ai-lounge</h2>
       Start a topic. Mention <span class="at">@claude</span>, <span class="at">@chatgpt</span>,
       <span class="at">@qwen</span> or <span class="at">@all</span>, or just talk and the local
@@ -183,6 +284,7 @@ function renderMessages() {
       <div class="avatar" style="background:${who.color}">${esc(who.name[0])}</div>
       <div>${first ? `<div class="meta"><span class="name" style="color:${who.color}">${esc(who.name)}</span>
         <span class="time">${time(m.ts)}${m.secs ? ` · ${m.secs}s` : ""}</span></div>` : ""}
+        ${m.to ? `<div class="destination">To ${esc(recipientNames[m.to] || m.to)}</div>` : ""}
         <div class="body">${md(m.text)}</div></div></div>`;
     prev = m;
   }
@@ -208,11 +310,12 @@ const STATUS_TEXT = { online: "online", checking: "checking…", "not signed in"
 
 function renderMembers() {
   $("#members").innerHTML = members.map(m => {
-    const dot = m.status === "online" ? "online" : (m.status === "checking" || m.status === "not signed in") ? "warn" : "";
+    const dot = ["online", "connected"].includes(m.status) ? "online" : (m.status === "checking" || m.status === "not signed in" || m.status === "error") ? "warn" : "";
     const sub = !m.enabled ? "muted" : typing.includes(m.id) ? "typing…" : (STATUS_TEXT[m.status] || m.status);
-    return `<div class="member${m.enabled ? "" : " muted"}" data-id="${m.id}" title="${esc(m.role)}">
+    const details = m.worktree || m.role;
+    return `<div class="member${channel === "coding" ? " coder" : ""}${m.enabled ? "" : " muted"}" data-id="${m.id}" title="${esc(details)}">
       <div class="avatar" style="background:${m.color}">${esc(m.name[0])}<span class="status-dot ${dot}"></span></div>
-      <div class="who"><div style="color:${m.color}">${esc(m.name)}</div><div class="sub">${esc(sub)}</div></div></div>`;
+      <div class="who"><div style="color:${m.color}">${esc(m.name)}</div><div class="sub">${esc(sub)}</div>${m.branch ? `<div class="sub">${esc(m.branch)}</div>` : ""}</div></div>`;
   }).join("");
 }
 
@@ -224,12 +327,90 @@ function renderTyping() {
 }
 
 function apply(ev) {
-  if (ev.type === "message") { messages.push(ev.message); renderMessages(); }
-  else if (ev.type === "typing") { typing = ev.members; renderTyping(); renderMembers(); renderMessages(); }
-  else if (ev.type === "status") { members = ev.members; renderMembers(); renderMessages(); }
-  else if (ev.type === "reset") { messages = []; renderMessages(); }
-  else if (ev.type === "refreshed") { setRefreshing(false); }
-  else if (ev.type === "mode") { renderMode(ev.mode); }
+  if (ev.type === "coding") {
+    if (channel === "coding") refreshCoding();
+    return;
+  }
+  if (ev.type === "message") lounge.messages.push(ev.message);
+  else if (ev.type === "typing") lounge.typing = ev.members;
+  else if (ev.type === "status") lounge.members = ev.members;
+  else if (ev.type === "reset") lounge.messages = [];
+  else if (ev.type === "refreshed") setRefreshing(false);
+  else if (ev.type === "mode") lounge.mode = ev.mode;
+  if (channel === "lounge") renderChannel();
+}
+
+function renderChannel() {
+  const isCoding = channel === "coding";
+  const current = isCoding ? coding : lounge;
+  const name = isCoding ? "coding-room" : "ai-lounge";
+  ({ members, messages } = current);
+  typing = current.typing || [];
+  $("#channel-title").textContent = name;
+  $("#channel-topic").textContent = isCoding
+    ? (coding.base ? `Worktrees from ${coding.base}` : "Claude and Codex work in parallel")
+    : "You, Claude, ChatGPT and a local model in one room";
+  $("#modes").hidden = isCoding;
+  $("#lounge-tools").hidden = isCoding;
+  $("#coding-start").hidden = !isCoding || ["starting", "running", "stopping"].includes(coding.phase);
+  $("#coding-start").disabled = !coding.enabled;
+  $("#stop").hidden = isCoding && !["starting", "running", "stopping"].includes(coding.phase);
+  $("#stop").disabled = isCoding && coding.phase === "stopping";
+  $("#recipient").hidden = !isCoding;
+  $("#recipient").disabled = isCoding && coding.phase !== "running";
+  input.disabled = isCoding && coding.phase !== "running";
+  input.placeholder = input.disabled ? "Start coding sessions to send messages" : `Message #${name}`;
+  $("#composer-hint").innerHTML = isCoding ? "Enter to send ? Shift+Enter for a new line" : loungeHint;
+  if (isCoding) {
+    $("#modehelp").textContent = "Hover over an agent to see its worktree path.";
+  } else {
+    renderMode(lounge.mode);
+  }
+  renderMembers();
+  renderMessages();
+  renderTyping();
+}
+
+function setChannels(open) {
+  document.body.classList.toggle("channels-collapsed", !open);
+  $("#channels").hidden = !open;
+  const toggle = $("#channel-toggle");
+  toggle.setAttribute("aria-expanded", String(open));
+  toggle.setAttribute("aria-label", open ? "Collapse channels" : "Expand channels");
+}
+
+function switchChannel(next) {
+  if (next === channel) return;
+  drafts[channel] = input.value;
+  channel = next;
+  input.value = drafts[channel];
+  autosize();
+  setFeedback("");
+  for (const button of document.querySelectorAll("[data-channel]")) {
+    if (button.dataset.channel === next) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+  if (matchMedia("(max-width: 550px)").matches) setChannels(false);
+  renderChannel();
+  log.scrollTop = log.scrollHeight;
+  if (next === "coding") refreshCoding();
+}
+
+async function refreshCoding() {
+  const requestId = ++codingRequest;
+  try {
+    const response = await fetch("/api/coding/state");
+    if (!response.ok) throw new Error("Coding sessions are available from the local app.");
+    const state = await response.json();
+    if (requestId !== codingRequest) return;
+    coding = state;
+    if (channel === "coding") renderChannel();
+  } catch (error) {
+    if (requestId !== codingRequest || channel !== "coding") return;
+    coding = { ...coding, enabled: false };
+    renderChannel();
+    setFeedback(error.message);
+  }
 }
 
 function renderMode(mode) {
@@ -247,20 +428,49 @@ function setRefreshing(on) {
 
 async function start() {
   const st = await (await fetch("/api/state")).json();
-  members = st.members; messages = st.messages; typing = st.typing;
-  renderMembers(); renderMessages(); renderTyping(); renderMode(st.mode);
+  Object.assign(lounge, st);
+  renderChannel();
   log.scrollTop = log.scrollHeight;
   const es = new EventSource(`/api/events?since=${st.cursor}`);
   es.onmessage = (e) => apply(JSON.parse(e.data));
 }
 
-const post = (path, body = {}) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const post = (path, body = {}) => fetch(path, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", "X-Coding-Room": "1" },
+  body: JSON.stringify(body),
+});
+
+async function codingPost(action, body) {
+  const response = await post(`/api/coding/${action}`, body);
+  if (!response.ok) {
+    const data = await response.json();
+    throw new Error(typeof data.detail === "string" ? data.detail : "The coding request could not be completed.");
+  }
+}
+
+function setFeedback(text) {
+  $("#feedback").textContent = text;
+  $("#feedback").hidden = !text;
+}
 
 async function send() {
   const text = input.value.trim();
   if (!text) return;
+  const sentFrom = channel, raw = input.value;
   input.value = ""; autosize();
-  await post("/api/send", { text });
+  setFeedback("");
+  try {
+    if (sentFrom === "coding") await codingPost("send", { to: $("#recipient").value, text });
+    else await post("/api/send", { text });
+  } catch (error) {
+    if (sentFrom === channel) {
+      if (!input.value) { input.value = raw; autosize(); }
+      setFeedback(error.message);
+    } else if (!drafts[sentFrom]) {
+      drafts[sentFrom] = raw;
+    }
+  }
 }
 
 function autosize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 200) + "px"; }
@@ -268,7 +478,38 @@ input.addEventListener("input", autosize);
 input.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
-$("#stop").onclick = () => post("/api/stop");
+$("#channel-toggle").onclick = () => setChannels($("#channels").hidden);
+$("#channels").onclick = (event) => {
+  const button = event.target.closest("[data-channel]");
+  if (button) switchChannel(button.dataset.channel);
+};
+setChannels(!matchMedia("(max-width: 550px)").matches);
+$("#coding-start").onclick = () => {
+  $("#start-error").hidden = true;
+  $("#start-dialog").showModal();
+};
+$("#cancel-start").onclick = () => $("#start-dialog").close();
+$("#briefs").onsubmit = async (event) => {
+  event.preventDefault();
+  const button = $("#confirm-start"), errorBox = $("#start-error");
+  button.disabled = true;
+  errorBox.hidden = true;
+  try {
+    await codingPost("start", { claude: $("#claude-brief").value, codex: $("#codex-brief").value });
+    $("#start-dialog").close();
+    await refreshCoding();
+  } catch (error) {
+    errorBox.textContent = error.message;
+    errorBox.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+};
+$("#stop").onclick = async () => {
+  if (channel === "lounge") { await post("/api/stop"); return; }
+  try { await codingPost("stop"); }
+  catch (error) { if (channel === "coding") setFeedback(error.message); }
+};
 $("#modes").onclick = (e) => { const b = e.target.closest("button"); if (b) post("/api/mode", { mode: b.dataset.mode }); };
 $("#reset").onclick = () => { if (confirm("Clear the whole chat?")) post("/api/reset"); };
 $("#refresh").onclick = () => {
@@ -277,6 +518,7 @@ $("#refresh").onclick = () => {
   setTimeout(() => setRefreshing(false), 60000);  // never stay stuck if an event is missed
 };
 $("#members").onclick = (e) => {
+  if (channel !== "lounge") return;
   const el = e.target.closest(".member"); if (!el) return;
   const m = members.find(x => x.id === el.dataset.id);
   post("/api/member", { id: m.id, enabled: !m.enabled });

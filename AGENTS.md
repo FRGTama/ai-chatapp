@@ -35,7 +35,11 @@ src/
   groupchat.py         group chat engine (framework-free): members, turn-taking, routing hook,
                        ChatService facade, main() picks the web layer
   web/fastapi_server.py  HTTP layer on FastAPI + uvicorn (default); API docs at /docs
-  static/groupchat.html  Discord-style UI
+  coding_room.py       coding room service and per-agent Git worktrees
+  coding_sessions.py   persistent Claude stream-JSON and Codex app-server adapters
+  coding_mcp.py        stdio MCP tools for the coding room
+  web/coding_routes.py loopback API for coding-room controls and MCP callbacks
+  static/groupchat.html  chat UI and channel navigation
   routers.py           swappable addressee routers: laya / ollama / rules (chain with fallback)
   laya_server.py       Laya decision service (runs in .venv), backend onnx|torch
   laya_export_onnx.py  one-off export of Laya to ONNX plus 8-bit quantization -> models/
@@ -90,6 +94,18 @@ The chat server does **not** start Laya itself. If Laya isn't running, routing f
 
   An AI's `@mention` pulls another member in **only if its reply contains "?"**. The cap is `max_ai_replies_per_message` (4). A member marked offline is re-checked when mentioned.
 - **State:** the mode resets to `CFG["mode"]` (default moderated) on restart. System notices are not saved to the log.
+
+### Coding room
+
+- #coding-room is opt-in and has only Claude and Codex. Use the top-left channels
+  toggle to switch back to #ai-lounge.
+- **Start sessions** creates two retained worktrees from the committed app HEAD.
+  Agents use the stdio MCP tools to send addressed messages or read their inbox.
+  The room feeds those messages into the persistent CLI sessions.
+- Install `requirements-coding.txt` for the MCP bridge. The coding routes require
+  loopback. `--port` lets this branch run beside the existing app.
+- **Stop** preserves worktrees for review. CLI logs live in the ignored run folder.
+  Room messages and active session state are held in memory.
 
 ### Routers (`routers.py`)
 - **Interface:** `decide(text, names, recent, labels) -> ids`. `ChainRouter` tries each router in order, always ends on `rules`, and reports which one decided ("routed by laya" in the chat).

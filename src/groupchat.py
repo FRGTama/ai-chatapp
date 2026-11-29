@@ -30,6 +30,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+from coding_room import CodingRoom
 from routers import build_router
 
 HERE = Path(__file__).resolve().parent
@@ -559,6 +560,15 @@ class ChatService:
     host = CFG["host"]
     port = CFG["port"]
 
+    def __init__(self, port=None):
+        if port is not None:
+            self.port = port
+        options = CFG.get("coding_room", {})
+        local = self.host in ("127.0.0.1", "localhost") and options.get("enabled", True)
+        callback = f"http://{self.host}:{self.port}/api/coding/agent" if local else None
+        self.coding_room = CodingRoom(HERE.parent, DATA / "coding-worktrees", callback,
+                                      lambda: HUB.emit({"type": "coding"}), options)
+
     def start(self):
         WORKDIR.mkdir(exist_ok=True)
         threading.Thread(target=refresh_status, daemon=True).start()
@@ -624,7 +634,14 @@ def main():
         sys.stdout.reconfigure(encoding="utf-8")
     except Exception:
         pass
+    import argparse
     import importlib
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, help="Override the configured HTTP port.")
+    args = parser.parse_args()
+    if args.port is not None and not 1 <= args.port <= 65535:
+        parser.error("port must be between 1 and 65535")
 
     name = CFG.get("web", "fastapi")
     if name not in WEB_LAYERS:
@@ -634,11 +651,14 @@ def main():
     except ImportError as e:
         sys.exit(f"web layer '{name}' can't load ({e}). Run with the project's .venv: "
                  ".venv/Scripts/python src/groupchat.py")
-    service = ChatService()
+    service = ChatService(args.port)
     service.start()
     print(f"group chat running at http://{service.host}:{service.port}  "
           f"(web layer: {name}, Ctrl+C to stop)")
-    layer.serve(service)
+    try:
+        layer.serve(service)
+    finally:
+        service.coding_room.stop()
 
 
 if __name__ == "__main__":
