@@ -153,6 +153,7 @@ The room server does **not** start Laya itself. If Laya isn't running, routing f
   - Agent sessions only work when the room is bound to a loopback host (the callback URL is `127.0.0.1`).
   - Ctrl+C may not stop the server while a page is open (the live-update connection keeps uvicorn waiting). Close the tab or the terminal instead.
   - A second server on another port (`--port`) shares `data/groupchat.jsonl` with the main one.
+- **Unmerged branch `feat/router-every-message`** (checkpoint `32013e6`, 2026-11-29): sends every message without an @mention to the router chain, not only messages that name someone. Not ready to merge: untrained Laya picks the last speaker whatever the message says, so it needs fine-tuning first (Future plans #3). The details and spot-check results are in that branch's AGENTS.md. Keep developing on `master` and merge `master` into the branch now and then.
 - **Not yet verified:** that the 8-bit ONNX Laya answers like the PyTorch version.
 
 ## Future plans (agreed or proposed, roughly in priority order)
