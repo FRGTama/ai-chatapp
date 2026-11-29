@@ -34,7 +34,7 @@ import threading
 import time
 
 from agent_sessions import (CLAUDE_EFFORTS, CLAUDE_MODELS, CLAUDE_PERMISSIONS, CODEX_EFFORTS,
-                            CODEX_PERMISSIONS, ClaudeSession, CodexSession)
+                            CODEX_MODELS, CODEX_PERMISSIONS, ClaudeSession, CodexSession)
 
 BRIDGE = Path(__file__).with_name("room_mcp.py").resolve()
 KEYS = ["ROOM_CALLBACK", "ROOM_TOKEN"]
@@ -42,7 +42,7 @@ TOOLS = ("send_message", "read_messages", "read_earlier", "read_my_profile", "up
 ATTACHMENTS = ".attachments"  # inside each worktree, excluded from git
 # What the inbox offers before a session has reported its own lists.
 FALLBACK = {"claude": {"models": CLAUDE_MODELS, "efforts": CLAUDE_EFFORTS, "skills": []},
-            "codex": {"models": [], "efforts": CODEX_EFFORTS, "skills": []}}
+            "codex": {"models": CODEX_MODELS, "efforts": CODEX_EFFORTS, "skills": []}}
 PERMISSIONS = {"claude": CLAUDE_PERMISSIONS, "codex": CODEX_PERMISSIONS}
 
 

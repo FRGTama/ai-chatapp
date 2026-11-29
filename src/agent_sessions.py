@@ -57,9 +57,15 @@ def claude_step(name, args):
 
 # Used until the CLI reports its own lists (Claude's initialize reply, Codex's model/list).
 CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
-CLAUDE_MODELS = [{"id": a, "name": a.capitalize(), "efforts": CLAUDE_EFFORTS}
-                 for a in ("opus", "sonnet", "haiku")]
-CODEX_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"]
+# Names as the CLIs reported them (2026-11-29). The ids are Claude Code's aliases, which follow
+# the newest version, so only the labels go stale; update them when a new family ships.
+CLAUDE_MODELS = [{"id": a, "name": name, "efforts": CLAUDE_EFFORTS}
+                 for a, name in (("opus", "Opus 5.5"), ("sonnet", "Sonnet 5.5"),
+                                 ("fable", "Fable 5.2"), ("haiku", "Haiku 5.5"))]
+CODEX_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"]
+CODEX_MODELS = [{"id": m, "name": name, "efforts": CODEX_EFFORTS}
+                for m, name in (("gpt-6.2-sol", "GPT-6.2-Sol"), ("gpt-6.2-astra", "GPT-6.2-Astra"),
+                                ("gpt-6.1-terra", "GPT-6.1 Terra"))]
 
 # Permission modes the inbox offers; None (not listed) keeps the user's own CLI setting.
 # Claude Code's --permission-mode values, switched live with set_permission_mode.
