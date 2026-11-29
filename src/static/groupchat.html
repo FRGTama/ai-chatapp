@@ -426,13 +426,26 @@ function setRefreshing(on) {
   b.textContent = on ? "Checking…" : "Recheck status";
 }
 
-async function start() {
-  const st = await (await fetch("/api/state")).json();
-  Object.assign(lounge, st);
-  renderChannel();
-  log.scrollTop = log.scrollHeight;
-  const es = new EventSource(`/api/events?since=${st.cursor}`);
-  es.onmessage = (e) => apply(JSON.parse(e.data));
+async function start(first = true) {
+  try {
+    const response = await fetch("/api/state");
+    if (!response.ok) throw new Error("Chat unavailable");
+    const st = await response.json();
+    Object.assign(lounge, st);
+    renderChannel();
+    if (first) log.scrollTop = log.scrollHeight;
+    if (channel === "coding") refreshCoding();
+
+    const es = new EventSource(`/api/events?since=${st.cursor}`);
+    es.onmessage = (e) => apply(JSON.parse(e.data));
+    es.onerror = () => {
+      es.close();
+      // A reloaded web process has a fresh lounge event cursor.
+      setTimeout(() => start(false), 750);
+    };
+  } catch {
+    setTimeout(() => start(first), 750);
+  }
 }
 
 const post = (path, body = {}) => fetch(path, {

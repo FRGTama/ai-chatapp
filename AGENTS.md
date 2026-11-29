@@ -39,6 +39,7 @@ src/
   coding_sessions.py   persistent Claude stream-JSON and Codex app-server adapters
   coding_mcp.py        stdio MCP tools for the coding room
   web/coding_routes.py loopback API for coding-room controls and MCP callbacks
+  web/dev_server.py    Uvicorn reload mode and persistent coding worker
   static/groupchat.html  chat UI and channel navigation
   routers.py           swappable addressee routers: laya / ollama / rules (chain with fallback)
   laya_server.py       Laya decision service (runs in .venv), backend onnx|torch
@@ -104,6 +105,8 @@ The chat server does **not** start Laya itself. If Laya isn't running, routing f
   The room feeds those messages into the persistent CLI sessions.
 - Install `requirements-coding.txt` for the MCP bridge. The coding routes require
   loopback. `--port` lets this branch run beside the existing app.
+- `--reload` keeps the coding worker and its MCP endpoint outside the Uvicorn reload lifecycle.
+  The watcher excludes `src/data` so agent worktree edits do not restart the web server.
 - **Stop** preserves worktrees for review. CLI logs live in the ignored run folder.
   Room messages and active session state are held in memory.
 

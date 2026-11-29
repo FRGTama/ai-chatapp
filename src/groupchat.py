@@ -560,14 +560,20 @@ class ChatService:
     host = CFG["host"]
     port = CFG["port"]
 
-    def __init__(self, port=None):
+    def __init__(self, port=None, coding_room=None):
         if port is not None:
             self.port = port
+        if coding_room is not None:
+            self.coding_room = coding_room
+            return
         options = CFG.get("coding_room", {})
         local = self.host in ("127.0.0.1", "localhost") and options.get("enabled", True)
         callback = f"http://{self.host}:{self.port}/api/coding/agent" if local else None
         self.coding_room = CodingRoom(HERE.parent, DATA / "coding-worktrees", callback,
-                                      lambda: HUB.emit({"type": "coding"}), options)
+                                      self.coding_updated, options)
+
+    def coding_updated(self):
+        HUB.emit({"type": "coding"})
 
     def start(self):
         WORKDIR.mkdir(exist_ok=True)
@@ -639,6 +645,8 @@ def main():
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, help="Override the configured HTTP port.")
+    parser.add_argument("--reload", action="store_true",
+                        help="Reload web code while keeping the coding worker running.")
     args = parser.parse_args()
     if args.port is not None and not 1 <= args.port <= 65535:
         parser.error("port must be between 1 and 65535")
@@ -652,6 +660,9 @@ def main():
         sys.exit(f"web layer '{name}' can't load ({e}). Run with the project's .venv: "
                  ".venv/Scripts/python src/groupchat.py")
     service = ChatService(args.port)
+    if args.reload:
+        layer.serve_with_reload(service)
+        return
     service.start()
     print(f"group chat running at http://{service.host}:{service.port}  "
           f"(web layer: {name}, Ctrl+C to stop)")

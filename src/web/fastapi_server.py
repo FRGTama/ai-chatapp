@@ -28,8 +28,9 @@ class ModeBody(BaseModel):
     mode: str
 
 
-def create_app(service):
-    app = FastAPI(title="AI group chat", description="You, Claude, ChatGPT and a local model in one room.")
+def create_app(service, lifespan=None):
+    app = FastAPI(title="AI group chat", description="You, Claude, ChatGPT and a local model in one room.",
+                  lifespan=lifespan)
 
     app.include_router(coding_routes(service.coding_room, service.port))
 
@@ -94,6 +95,11 @@ def create_app(service):
         return call(service.refresh)
 
     return app
+
+
+def serve_with_reload(service):
+    from .dev_server import serve_with_reload as run
+    run(service)
 
 
 def serve(service):

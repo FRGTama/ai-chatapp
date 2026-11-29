@@ -89,6 +89,21 @@ restricted tools. Codex uses a workspace-write sandbox and can run commands with
 its permissions. Each CLI retains its conversation while that process is open.
 The web transcript is in memory and a new run starts a fresh transcript.
 
+## Development reload
+
+Start the app with the existing development port and reload enabled:
+
+```powershell
+.venv\Scripts\python src\groupchat.py --port 8765 --reload
+```
+
+Install `requirements-coding.txt` first. On a Python source change, the development watcher
+restarts the Uvicorn web server and the browser reconnects. A separate coding worker owns the
+room transcript, agent processes, worktrees, and MCP endpoint across reloads.
+Agent worktree edits beneath `src/data` are excluded from the watcher. To apply
+changes to the coding worker itself, stop and restart the development command.
+Stopping that command closes the sessions and keeps the worktrees.
+
 ## Commands
 | Command | What it does |
 |---|---|
