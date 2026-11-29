@@ -57,6 +57,9 @@ DEFAULTS = {
     "web": "fastapi",
     # Coding agents: "claude_exe"/"codex_exe" override the CLI paths.
     "agents": {},
+    # Room context beyond the recent window (room_digest.py): "window" = recent messages only;
+    # "rolling_digest" = one running summary of the older room messages, for fresh sessions.
+    "context": {"backend": "window"},
     "members": [
         {"id": "claude", "name": "Claude", "kind": "claude", "color": "#d97757",
          "aliases": ["claude"],
@@ -114,13 +117,20 @@ class Hub:
         self.log_lock = threading.Lock()
         DATA.mkdir(exist_ok=True)
         if LOG.exists():
-            for line in LOG.read_text(encoding="utf-8").splitlines()[-1000:]:
+            # The whole log, with each message's saved seq: the digest and read_earlier cite seqs,
+            # so they must mean the same message after a restart. Old lines without one (or out of
+            # order) get the next free number.
+            for line in LOG.read_text(encoding="utf-8").splitlines():
                 try:
                     msg = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                self.seq += 1
-                msg["seq"] = self.seq
+                if not isinstance(msg, dict):
+                    continue
+                seq = msg.get("seq")
+                if not isinstance(seq, int) or isinstance(seq, bool) or seq <= self.seq:
+                    seq = self.seq + 1
+                self.seq = msg["seq"] = seq
                 self.messages.append(msg)
 
     def emit(self, event):
@@ -135,9 +145,14 @@ class Hub:
                    "ts": datetime.now().isoformat(timespec="seconds"),
                    "author": author, "text": text, "kind": kind, **extra}
             self.messages.append(msg)
-        if kind in ("message", "step"):
-            with self.log_lock, open(LOG, "a", encoding="utf-8") as f:
-                f.write(json.dumps(msg, ensure_ascii=False) + "\n")
+            # Lock order everywhere: cond, then log_lock. Appending and updating the digest while
+            # holding cond keeps the log in seq order and stops an older snapshot from landing
+            # after a reset. DIGEST.update() only queues work, so this stays quick.
+            if kind in ("message", "step"):
+                with self.log_lock, open(LOG, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(msg, ensure_ascii=False) + "\n")
+            if in_room(msg):
+                update_digest(self.messages)
         self.emit({"type": "message", "message": msg})
         return msg
 
@@ -167,18 +182,73 @@ class Hub:
 
     def reset(self, channel=None):
         """Clear one channel (None = the room), keeping the others."""
-        with self.cond:
+        with self.cond:  # same lock order as post(): cond, then log_lock
             self.messages = [m for m in self.messages if m.get("channel") != channel]
             kept = [m for m in self.messages if m["kind"] in ("message", "step")]
-        if channel is None:
-            self.thread_with = None
-            LAST_SEEN.clear()
-        with self.log_lock, open(LOG, "w", encoding="utf-8") as f:
-            f.writelines(json.dumps(m, ensure_ascii=False) + "\n" for m in kept)
+            with self.log_lock, open(LOG, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(m, ensure_ascii=False) + "\n" for m in kept)
+            if channel is None:
+                self.thread_with = None
+                LAST_SEEN.clear()
+                DIGEST_SEEN.clear()
+                try:
+                    DIGEST.reset()
+                except Exception as e:  # a broken digest must never block clearing the room
+                    print(f"[digest] reset failed: {e}", file=sys.stderr)
         self.emit({"type": "reset", "channel": channel})
 
 
 HUB = Hub()
+
+
+# ------------------------------------------------------------ room context
+
+class WindowContext:
+    """The "window" backend: no digest, members see only the recent messages."""
+
+    def update(self, messages):
+        pass
+
+    def current(self):
+        return None
+
+    def reset(self):
+        pass
+
+
+def make_context():
+    """The room-context backend from groupchat.context (see room_digest.py); "window" if it's
+    unset, unknown or can't be loaded, so the room keeps working without a digest. Parsing the
+    setting is left to make_room_digest, which treats anything malformed as "window"."""
+    settings = CFG.get("context")
+    if isinstance(settings, dict) and settings.get("backend", "window") == "window":
+        return WindowContext()
+    try:
+        from room_digest import make_room_digest
+        return make_room_digest(CFG, LOG.with_suffix(".digest.json"))
+    except Exception as e:
+        print(f"[digest] unavailable, using the recent window only: {e}", file=sys.stderr)
+        return WindowContext()
+
+
+DIGEST = make_context()
+DIGEST_SEEN = set()  # agents whose current session has received the digest (or was told of it)
+
+
+def update_digest(snapshot):
+    """Call with HUB.cond held, so updates and resets apply in room order."""
+    try:
+        DIGEST.update(snapshot)  # non-blocking: folds older messages in the background
+    except Exception as e:
+        print(f"[digest] update failed: {e}", file=sys.stderr)
+
+
+def current_digest():
+    try:
+        return DIGEST.current()
+    except Exception as e:
+        print(f"[digest] read failed: {e}", file=sys.stderr)
+        return None
 
 
 # ------------------------------------------------------------- availability
@@ -327,7 +397,10 @@ def system_prompt(m, free=False):
 def user_prompt(m):
     msgs = chat_messages()
     last = f"The latest message is from {sender_label(msgs[-1]['author'], m)}. " if msgs else ""
-    return (f"Chat so far:\n\n{transcript_text(m)}\n\n"
+    digest = current_digest()
+    earlier = (f"Summary of the earlier room, up to message n={digest['through_seq']} (n= numbers "
+               f"point at the original messages):\n{digest['text']}\n\n") if digest else ""
+    return (f"{earlier}Chat so far:\n\n{transcript_text(m)}\n\n"
             f"{last}Write {m['name']}'s next message now (or PASS).")
 
 
@@ -445,6 +518,7 @@ def new_session_cursor(mid):
     """A new session remembers nothing, so its read_messages starts again from the latest."""
     if not RUNTIME.running(mid):
         LAST_SEEN.pop(mid, None)
+        DIGEST_SEEN.discard(mid)
 
 
 def deliver(mid, text, channel):
@@ -727,6 +801,8 @@ class ChatService:
         WORKDIR.mkdir(exist_ok=True)
         threading.Thread(target=refresh_status, daemon=True).start()
         threading.Thread(target=worker, daemon=True).start()
+        with HUB.cond:
+            update_digest(HUB.messages)  # catch up on anything older than the window since last run
 
     def shutdown(self):
         RUNTIME.close_all()
@@ -861,25 +937,51 @@ class ChatService:
         return [{"seq": m["seq"], "from": sender_label(m["author"], MEMBERS[agent]),
                  "to": m.get("to"), "text": m["text"][:4000]} for m in msgs]
 
-    def agent_read(self, token):
+    def agent_read(self, token, include_digest=False):
         """The agent's read_messages: its latest unread room messages, the way a person catches
         up. Older unread ones are skipped (and counted); read_earlier scrolls back to them.
-        Everything up to the newest message counts as read afterwards."""
+        Everything up to the newest message counts as read afterwards.
+
+        The room digest is opt-in and only in room turns, never in the inbox: a mention about
+        something unrelated can be answered from the mention itself, so background is added only
+        when the agent asks for it. The first room read of a session says that one exists."""
         agent = RUNTIME.authenticate(token)
+        # One section, so a room reset can't land between the snapshot, the cursor update and
+        # the digest read.
         with HUB.cond:
             room = [m for m in HUB.messages if in_room(m)]
-        start = LAST_SEEN.get(agent, 0)
-        unread = [m for m in room if m["seq"] > start]
-        page = unread[-max(1, int(CFG["agents"].get("catch_up", 10))):]
-        if room:
-            LAST_SEEN[agent] = max(start, room[-1]["seq"])
-        skipped = len(unread) - len(page)
-        out = {"messages": self._room_page(agent, page), "skipped_unread": skipped,
-               "has_earlier": bool(page) and room[0]["seq"] < page[0]["seq"]}
-        if out["has_earlier"]:
-            out["earlier_before"] = page[0]["seq"]
-        if not unread:
-            out["note"] = "Nothing new in the room."
+            start = LAST_SEEN.get(agent, 0)
+            unread = [m for m in room if m["seq"] > start]
+            page = unread[-max(1, int(CFG["agents"].get("catch_up", 10))):]
+            if room:
+                LAST_SEEN[agent] = max(start, room[-1]["seq"])
+            skipped = len(unread) - len(page)
+            out = {"messages": self._room_page(agent, page), "skipped_unread": skipped,
+                   "has_earlier": bool(page) and room[0]["seq"] < page[0]["seq"]}
+            if out["has_earlier"]:
+                out["earlier_before"] = page[0]["seq"]
+            if not unread:
+                out["note"] = "Nothing new in the room."
+            room_turn = RUNTIME.info(agent)["turn"] == "room"
+            if include_digest and not room_turn:
+                out["digest_note"] = "The room digest is only available during a room turn."
+            elif room_turn and (include_digest or agent not in DIGEST_SEEN):
+                digest = current_digest()
+                if digest and include_digest:
+                    out["digest"] = {"through_seq": digest["through_seq"], "text": digest["text"],
+                                     "note": "A summary of the room up to message through_seq. Use "
+                                             "read_earlier (with a search word) for the exact "
+                                             "wording of anything it cites by its number. Messages "
+                                             "between through_seq and the first message shown may "
+                                             "be skipped; read_earlier can fetch them."}
+                    DIGEST_SEEN.add(agent)
+                elif digest:
+                    out["digest_note"] = (
+                        f"A summary of the room up to message {digest['through_seq']} exists. If "
+                        "you need that background for this turn, call "
+                        "read_messages(include_digest=true). For an unrelated mention, the "
+                        "mention and the message it answers are enough.")
+                    DIGEST_SEEN.add(agent)
         return out
 
     def agent_earlier(self, token, before, count=10, query=None):

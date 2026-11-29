@@ -39,11 +39,14 @@ def send_message(to: Literal["claude", "codex", "qwen", "user", "all"], message:
 
 
 @app.tool()
-def read_messages() -> dict:
+def read_messages(include_digest: bool = False) -> dict:
     """Catch up on the team room board: returns the latest messages you haven't read yet (oldest
     to newest), each with its seq and true sender. Older unread messages are skipped and counted
-    in skipped_unread; use read_earlier only if the latest ones refer back to them."""
-    return call("read", {})
+    in skipped_unread; use read_earlier only if the latest ones refer back to them.
+    include_digest=True (room turns only) adds `digest`, a summary of the older room up to
+    through_seq. Ask for it only when you need that background; an unrelated mention can be
+    answered from the mention and the message it replies to."""
+    return call("read", {"include_digest": include_digest})
 
 
 @app.tool()
