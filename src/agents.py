@@ -30,7 +30,7 @@ from agent_sessions import ClaudeSession, CodexSession
 
 BRIDGE = Path(__file__).with_name("room_mcp.py").resolve()
 KEYS = ["ROOM_CALLBACK", "ROOM_TOKEN"]
-TOOLS = ("send_message", "read_messages")
+TOOLS = ("send_message", "read_messages", "read_earlier")
 
 
 def claude_launcher(exe, run_dir, agent):

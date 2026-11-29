@@ -39,10 +39,22 @@ def send_message(to: Literal["claude", "codex", "qwen", "user", "all"], message:
 
 
 @app.tool()
-def read_messages(after: int | None = None) -> dict:
-    """Read the team room board. With no argument, returns the room messages you haven't read yet
-    (up to 20; call again while has_more is true). Pass `after` (a seq) to re-read from there."""
-    return call("inbox", {} if after is None else {"after": after})
+def read_messages() -> dict:
+    """Catch up on the team room board: returns the latest messages you haven't read yet (oldest
+    to newest), each with its seq and true sender. Older unread messages are skipped and counted
+    in skipped_unread; use read_earlier only if the latest ones refer back to them."""
+    return call("read", {})
+
+
+@app.tool()
+def read_earlier(before: int, count: int = 10, query: str | None = None) -> dict:
+    """Scroll back in the team room: up to `count` (max 30) messages before seq `before`, oldest
+    to newest. Pass `query` to keep only messages containing that text (for "that bug", "the plan
+    we agreed"). Call again with earlier_before to go further back."""
+    payload = {"before": before, "count": count}
+    if query:
+        payload["query"] = query
+    return call("earlier", payload)
 
 
 if __name__ == "__main__":

@@ -44,8 +44,10 @@ class AgentMessage(BaseModel):
     text: str = Field(max_length=12000)
 
 
-class AgentInbox(BaseModel):
-    after: int | None = Field(default=None, ge=0)  # None = this agent's unread messages
+class AgentEarlier(BaseModel):
+    before: int = Field(ge=0)
+    count: int = Field(default=10, ge=1, le=30)
+    query: str | None = Field(default=None, max_length=200)
 
 
 def create_app(service):
@@ -150,9 +152,13 @@ def create_app(service):
     def agent_send(request: Request, body: AgentMessage):
         return call(service.agent_send, agent_token(request), body.to, body.text)
 
-    @app.post("/api/agent/inbox", include_in_schema=False)
-    def agent_inbox(request: Request, body: AgentInbox):
-        return call(service.agent_inbox, agent_token(request), body.after)
+    @app.post("/api/agent/read", include_in_schema=False)
+    def agent_read(request: Request):
+        return call(service.agent_read, agent_token(request))
+
+    @app.post("/api/agent/earlier", include_in_schema=False)
+    def agent_earlier(request: Request, body: AgentEarlier):
+        return call(service.agent_earlier, agent_token(request), body.before, body.count, body.query)
 
     return app
 

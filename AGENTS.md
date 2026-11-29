@@ -36,7 +36,7 @@ src/
                        agent delivery, ChatService facade, main() picks the web layer
   agents.py            AgentRuntime: one long-running CLI session + Git worktree per coding agent
   agent_sessions.py    CLI adapters: Claude stream-json, Codex app-server (deliver/interrupt/close)
-  room_mcp.py          stdio MCP server with the agents' room tools (send_message, read_messages)
+  room_mcp.py          stdio MCP server with the agents' room tools (send_message, read_messages, read_earlier)
   web/fastapi_server.py  HTTP layer on FastAPI + uvicorn; API docs at /docs; agent callbacks
   static/groupchat.html  the room UI (single room)
   routers.py           swappable addressee routers: laya / ollama / rules (chain with fallback)
@@ -67,7 +67,7 @@ The room server does **not** start Laya itself. If Laya isn't running, routing f
 
 ### Team room (`groupchat.py`)
 - **Layers:** the engine is framework-free and exposes `ChatService`:
-  - `state`, `events_since(cursor, timeout)`, `send`, `stop`, `reset`, `set_member`, `set_mode`, `refresh`, `end_agents`, plus `agent_send(token, to, text)` and `agent_inbox(token, after)` for the agents' room tools.
+  - `state`, `events_since(cursor, timeout)`, `send`, `stop`, `reset`, `set_member`, `set_mode`, `refresh`, `end_agents`, plus `agent_send(token, to, text)`, `agent_read(token)` and `agent_earlier(token, before, count, query)` for the agents' room tools.
   - It raises `KeyError` (404), `ValueError` (400) or `PermissionError` (403).
 - **Web layers:** each module in `src/web/` only translates HTTP to those calls through `serve(service)`.
   - The only layer is FastAPI (`groupchat.web: "fastapi"`). The old standard-library server and the coding room's `--reload` dev server were removed on purpose.
@@ -84,7 +84,7 @@ The room server does **not** start Laya itself. If Laya isn't running, routing f
   - A session starts on the first message to that agent and ends on **End sessions**, Ctrl+C, or a CLI exit. Conversations don't survive a restart (`--no-session-persistence`, ephemeral Codex threads).
   - Each agent has one persistent worktree, `src/data/agents/<id>` on `feat/agent-<id>`, created from HEAD the first time and reused after.
   - **Inbox first:** the inbox (`channel: "dm:<id>"`) is the agent's main interface. `on_agent_event` posts **everything** an agent says there (Claude's in-between text, tool steps of kind `step`, replies). The room never enters the session as conversation; agents post to it only with `send_message`. The brief (`agent_brief`) tells them this.
-  - Room tools (`room_mcp.py`, env `ROOM_CALLBACK`/`ROOM_TOKEN`): `send_message(to: claude|codex|qwen|user|all)` posts with a `to` field and notifies that member; Qwen's answer is notified back to the asking agent. `read_messages()` returns the agent's unread room messages (cursor `LAST_SEEN[agent]`), or from `after`.
+  - Room tools (`room_mcp.py`, env `ROOM_CALLBACK`/`ROOM_TOKEN`): `send_message(to: claude|codex|qwen|user|all)` posts with a `to` field and notifies that member; Qwen's answer is notified back to the asking agent. Reading works like a person catching up: `read_messages()` returns only the **latest** unread room messages (`groupchat.agents.catch_up`, default 10, oldest to newest), counts the older unread ones it skipped (`skipped_unread`) and marks everything read (cursor `LAST_SEEN[agent]`). `read_earlier(before, count=10, query=None)` scrolls back from a seq (max 30 per call, optional text search) without moving the cursor; the brief tells agents to use it only when the latest messages refer to something earlier. `LAST_SEEN` is cleared when a new session starts (`new_session_cursor`), so a fresh session catches up from the latest instead of from the oldest message or from nothing.
 - **Prompting:**
   - Every message is wrapped as `<message n= from="...">`. The human is labeled **"User (the human)"**, never "You", because models read "You" as themselves and credited the wrong sender.
   - Each member is told its real capabilities (`CAPABILITIES`).

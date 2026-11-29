@@ -346,9 +346,12 @@ def agent_brief(m):
         "goes only to the user. Messages typed by the user arrive here as plain text.\n"
         "- The TEAM ROOM (#team-room) is a separate shared board for the whole team. It is NOT part of "
         "this conversation: treat it like a database you query and write to with your room tools. "
-        "read_messages returns room messages you haven't read yet (or from a given seq); each has its "
-        "true sender. send_message posts one message there, addressed to claude, codex, qwen, user "
-        "or all. Nothing you write in this session reaches the room unless you send it with send_message.\n"
+        "Catch up like a person: read_messages gives the latest messages you haven't read (each with "
+        "its true sender and seq) and says how many older unread ones it skipped. Only when they "
+        "refer to something earlier (\"as I said\", \"that bug\", \"the plan\") use read_earlier to "
+        "scroll back, optionally with a search word. send_message posts one message there, addressed "
+        "to claude, codex, qwen, user or all. Nothing you write in this session reaches the room "
+        "unless you send it with send_message.\n"
         "- Like a developer: when you run into a teammate's code, a shared interface or an unclear "
         "requirement, ask in the room instead of guessing, and check the room for answers later.\n"
         "- When the room addresses you, you get a [Room notification] here. Read the room, answer "
@@ -393,7 +396,8 @@ def is_pass(text):
 
 # ------------------------------------------------------------ coding agents
 
-LAST_SEEN = {}  # agent id -> seq of the last room message it has read (its read_messages cursor)
+LAST_SEEN = {}  # agent id -> seq of the last room message it has read (its read_messages cursor);
+#                 cleared when a new session starts, so a fresh session catches up from the latest
 LAST_TEXT = {}  # agent id -> its last text this turn (Claude repeats it as the result)
 PENDING = {}  # agent id -> room notifications held for its next turn (room_notify "next_turn")
 
@@ -437,8 +441,15 @@ def agent_ready(m, channel):
     return False
 
 
+def new_session_cursor(mid):
+    """A new session remembers nothing, so its read_messages starts again from the latest."""
+    if not RUNTIME.running(mid):
+        LAST_SEEN.pop(mid, None)
+
+
 def deliver(mid, text, channel):
     m = MEMBERS[mid]
+    new_session_cursor(mid)
     parts = [] if RUNTIME.running(mid) else [agent_brief(m)]
     parts.append(text)
     try:
@@ -463,11 +474,12 @@ def send_to_agent(mid, free=False):
     latest = next((x for x in reversed(HUB.messages) if in_room(x) and x["author"] != mid), None)
     if not latest or not agent_ready(m, None):
         return
+    new_session_cursor(mid)
     unread = sum(1 for x in HUB.messages if in_room(x) and x["seq"] > LAST_SEEN.get(mid, 0)
                  and x["author"] != mid)
     note = (f"[Room notification] {sender_label(latest['author'])} "
             f"{'asked the whole room' if free else 'addressed you'} in #team-room (message "
-            f"n={latest['seq']}; {unread} unread). Read it with read_messages and answer there with "
+            f"n={latest['seq']}; {unread} unread). Catch up with read_messages and answer there with "
             "send_message if it needs you" + (" (open question: answer only if you have something "
                                              "to add)" if free else "") + ".")
     mode = CFG["agents"].get("room_notify", "wake")
@@ -844,18 +856,48 @@ class ChatService:
                 dispatch(mid, reply_to=agent, budget=False)
         return {"seq": msg["seq"]}
 
-    def agent_inbox(self, token, after=None):
-        """The agent's read_messages: unread room messages by default, or those after `after`."""
+    @staticmethod
+    def _room_page(agent, msgs):
+        return [{"seq": m["seq"], "from": sender_label(m["author"], MEMBERS[agent]),
+                 "to": m.get("to"), "text": m["text"][:4000]} for m in msgs]
+
+    def agent_read(self, token):
+        """The agent's read_messages: its latest unread room messages, the way a person catches
+        up. Older unread ones are skipped (and counted); read_earlier scrolls back to them.
+        Everything up to the newest message counts as read afterwards."""
         agent = RUNTIME.authenticate(token)
-        start = LAST_SEEN.get(agent, 0) if after is None else int(after)
-        msgs = [m for m in HUB.messages if in_room(m) and m["seq"] > start]
-        page = msgs[:20]
-        if page:
-            LAST_SEEN[agent] = max(LAST_SEEN.get(agent, 0), page[-1]["seq"])
-        return {"messages": [{"seq": m["seq"], "from": sender_label(m["author"], MEMBERS[agent]),
-                              "to": m.get("to"), "text": m["text"][:4000]} for m in page],
-                "next_after": page[-1]["seq"] if page else start,
-                "has_more": len(msgs) > len(page)}
+        with HUB.cond:
+            room = [m for m in HUB.messages if in_room(m)]
+        start = LAST_SEEN.get(agent, 0)
+        unread = [m for m in room if m["seq"] > start]
+        page = unread[-max(1, int(CFG["agents"].get("catch_up", 10))):]
+        if room:
+            LAST_SEEN[agent] = max(start, room[-1]["seq"])
+        skipped = len(unread) - len(page)
+        out = {"messages": self._room_page(agent, page), "skipped_unread": skipped,
+               "has_earlier": bool(page) and room[0]["seq"] < page[0]["seq"]}
+        if out["has_earlier"]:
+            out["earlier_before"] = page[0]["seq"]
+        if not unread:
+            out["note"] = "Nothing new in the room."
+        return out
+
+    def agent_earlier(self, token, before, count=10, query=None):
+        """The agent's read_earlier: the `count` room messages just before seq `before`, oldest
+        first; `query` keeps only those containing it. Doesn't move the read position."""
+        agent = RUNTIME.authenticate(token)
+        count = min(max(1, int(count or 10)), 30)
+        needle = (query or "").strip().lower()
+        with HUB.cond:
+            older = [m for m in HUB.messages if in_room(m) and m["seq"] < int(before)
+                     and (not needle or needle in m["text"].lower())]
+        page = older[-count:]
+        out = {"messages": self._room_page(agent, page), "has_earlier": len(older) > len(page)}
+        if out["has_earlier"]:
+            out["earlier_before"] = page[0]["seq"]
+        if not page:
+            out["note"] = "No earlier messages" + (f" containing {query!r}." if needle else ".")
+        return out
 
 
 RUNTIME = None  # AgentRuntime, created by ChatService
