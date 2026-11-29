@@ -76,12 +76,29 @@ The room server does **not** start Laya itself. If Laya isn't running, routing f
   - POSTs with a foreign `Origin` are refused, because agents act on room messages. Agent callbacks (`/api/agent/send|inbox`) accept only loopback clients with the session's bearer token.
 - **Live updates:** server-sent events (`/api/events`, resumable with `Last-Event-ID`) push messages, typing, status and mode to the page. The FastAPI layer runs the blocking `events_since` in `asyncio.to_thread`. A single worker thread processes user messages and Qwen turns.
 - **Members** (`DEFAULTS.members`, overridable in config):
-  - `claude` (kind `claude`): coding agent. `claude -p --input-format stream-json --output-format stream-json --restricted --permission-mode acceptEdits --tools Read,Glob,Grep,Edit,Write` plus the room MCP tools. It can't run commands.
-  - `codex` (kind `codex`, aliases chatgpt/gpt): coding agent. `codex app-server`, thread with `sandbox: workspace-write`, `approvalPolicy: never`. The two room tools are pre-approved (`mcp_servers.room.tools.<tool>.approval_mode="approve"`) because the adapter rejects every approval request; keep that list to the room's own tools.
+  - **Rule: agents start like the owner's own CLI.** They get the owner's settings, tools, skills, MCP servers, permission rules and saved sessions. Launchers add only what the room needs to drive them:
+    - the streaming protocol;
+    - the room's MCP server;
+    - permission prompts sent to the inbox;
+    - the model and effort picked there.
+
+    Never restrict tools or override sandbox and approval policy in a launcher, and follow the same rule for new agent kinds.
+  - `claude` (kind `claude`): coding agent, started with `claude -p --input-format stream-json --output-format stream-json --verbose --permission-prompts host --permission-prompt-tool stdio --mcp-config <room>`.
+    - `--permission-prompt-tool stdio` is hidden in `--help` but required: without it, prompts are denied and never reach the host.
+    - Prompts arrive as `can_use_tool` control requests. The room's own `mcp__room__*` tools are allowed automatically.
+  - `codex` (kind `codex`, aliases chatgpt/gpt): coding agent, started with `codex app-server`, a thread with only `cwd` (sandbox and approval policy come from `~/.codex/config.toml`).
+    - Approval requests (`item/commandExecution|fileChange|permissions/requestApproval`, legacy `execCommandApproval`/`applyPatchApproval`, MCP elicitations) are forwarded to the inbox.
+    - The room tools are pre-approved with `mcp_servers.room.tools.<tool>.approval_mode="approve"`.
+    - With the owner's current config, Codex ran a write outside its worktree without asking.
+  - **Permission prompts:**
+    - A session emits `approval {id, title, detail, choices}`, and the room posts an inbox message of kind `approval` with Allow / Allow for this session / Deny buttons.
+    - Answers go through `POST /api/agents/approve {id, approval, choice}` → `ChatService.approve` → `AgentRuntime.answer` → `session.answer`.
+    - Prompts still open when the turn or session ends are marked expired. Stop denies them.
+    - These cards live in memory only; they aren't saved to the log.
   - `qwen` (kind `ollama`): chat-only, also the moderator.
 - **Agents (`agents.py`):**
   - `AgentRuntime` is the only interface the room uses: `register`, `deliver`, `interrupt`, `close`, `close_all`, `info`, `running`, `authenticate`. New agent kinds = a session class in `agent_sessions.py` plus an entry in `LAUNCHERS`.
-  - A session starts on the first message to that agent and ends on **End sessions**, Ctrl+C, or a CLI exit. Conversations don't survive a restart (`--no-session-persistence`, ephemeral Codex threads).
+  - A session starts on the first message to that agent and ends on **End sessions**, Ctrl+C, or a CLI exit. The CLIs save their sessions as usual (they show up in `claude --resume` and Codex's history), but the room doesn't resume them yet: each room session starts fresh.
   - Each agent has one persistent worktree, `src/data/agents/<id>` on `feat/agent-<id>`, created from HEAD the first time and reused after.
   - **Inbox first:** the inbox (`channel: "dm:<id>"`) is the agent's main interface. `on_agent_event` posts **everything** an agent says there (Claude's in-between text, tool steps of kind `step`, replies). The room never enters the session as conversation; agents post to it only with `send_message`. The brief (`agent_brief`) tells them this.
   - Room tools (`room_mcp.py`, env `ROOM_CALLBACK`/`ROOM_TOKEN`): `send_message(to: claude|codex|qwen|user|all)` posts with a `to` field and notifies that member; Qwen's answer is notified back to the asking agent. Reading works like a person catching up: `read_messages()` returns only the **latest** unread room messages (`groupchat.agents.catch_up`, default 10, oldest to newest), counts the older unread ones it skipped (`skipped_unread`) and marks everything read (cursor `LAST_SEEN[agent]`). `read_earlier(before, count=10, query=None)` scrolls back from a seq (max 30 per call, optional text search) without moving the cursor; the brief tells agents to use it only when the latest messages refer to something earlier. `LAST_SEEN` is cleared when a new session starts (`new_session_cursor`), so a fresh session catches up from the latest instead of from the oldest message or from nothing.
@@ -101,6 +118,14 @@ The room server does **not** start Laya itself. If Laya isn't running, routing f
   `dispatch()` gives a member its turn and spends `HUB.budget` (`max_ai_replies_per_message`, 4, reset on each human message). An AI reply's `@mention` pulls another member in **only if it contains "?"**. Messages agents send with `send_message` don't spend the budget. A member marked offline is re-checked when addressed.
 - **Notifications (`send_to_agent`):** when the room addresses an agent, it gets a one-line `[Room notification]` (sender, seq, unread count), not the messages. Config `groupchat.agents.room_notify`: `wake` (default, a turn with `channel="room"`), `next_turn` (held in `PENDING` and prepended to the next inbox message) or `off`. `AgentRuntime.deliver(agent, text, channel)` queues and starts **one message per turn**; `info().turn` says which kind of turn is running, which drives the room's typing bubble and Stop. `in_room()` keeps inbox messages out of room prompts and the router. API: `POST /api/direct {to, text}`, `POST /api/agents/stop {id}`, `POST /api/reset {channel}`.
 - **Telemetry:** sessions also emit `meta` (model, CLI version, effort), `usage` (Claude per turn with `add: True` and `cost_usd`; Codex thread totals from `thread/tokenUsage/updated` with context and window) and `limits` (Claude `rate_limit_event`, Codex `account/rateLimits/updated`). `AgentRuntime._count` keeps them per session; `stats(agent)` and `git_summary(agent, base)` feed `ChatService.profile(id)` at `GET /api/members/{id}/profile`, which the page's hover card polls. Claude's usage is assumed to be per turn.
+- **Inbox controls (model, effort, attachments, skills):**
+  - Sessions implement `configure(model, effort)` and `deliver(text, attachments, skill)`, and emit `catalog` (models with their efforts, skills) and `warning` (a notice that doesn't end the turn).
+  - **Claude:** live changes through stream-json control requests `set_model` and `apply_flag_settings {"effortLevel"}`. The lists come from the `initialize` control request (models with `supportedEffortLevels`, plus commands). Commands are all flagged `builtin`, so skills and built-ins can't be told apart. A picked skill is therefore sent as its slash command (`/name text`). The command must start the message, so a new session gets the brief as a separate first message. The probe showed `apply_flag_settings` accepts an unknown effort without an error.
+  - **Codex:** `model`/`effort` overrides on each `turn/start` (they stick, so picking "default" mid-session keeps the last choice until the next session). The lists come from `model/list` and `skills/list`. A skill is a `{"type":"skill", name, path}` input item. Images are `localImage` items.
+  - **New sessions** get the settings as flags: Claude `--model`/`--effort`, Codex `-c model=` and `-c model_reasoning_effort=`.
+  - **Where it's stored:** the picks are in `src/data/agent_settings.json`; config `groupchat.agents.settings.<id>` gives the defaults. The last catalog is cached in `agents/.run/<id>-catalog.json`, so the pickers have their lists before a session starts.
+  - **Attachments:** they arrive as base64 JSON (at most 8 files, 20 MB each) and are saved to `<worktree>/.attachments/`, which is added to the repo's `.git/info/exclude`. The agent is told the paths. PNG, JPEG, GIF and WebP images are also sent inline.
+  - **API:** `GET /api/agents/{id}/options`, `POST /api/agents/settings {id, model, effort}`, and `POST /api/direct {to, text, attachments, skill}`. The page reloads its pickers on the `agent_options` event.
 - **Stop** sets `HUB.stop_flag`, empties the job queue and interrupts agents' current room turns (Claude: `control_request` interrupt; Codex: `turn/interrupt`). Agent room replies are dropped until the next human message. Since room deliveries now queue behind a busy turn instead of steering it, a room message waits while an agent works on a direct message.
 - **State:** the mode resets to `CFG["mode"]` (default free-for-all) on restart. System notices are not saved to the log; tool steps are. The old #ai-lounge log was deleted when the rooms merged.
 
@@ -148,7 +173,7 @@ The room server does **not** start Laya itself. If Laya isn't running, routing f
   8. Independent inboxes and room: each agent's inbox is its main interface (like its CLI) and the room is a board it reaches only through its tools, with notifications when addressed (`room_notify`). Checked live: an @claude room question was read with `read_messages`, answered with `send_message` and summarized in the inbox. Not yet tried: a Codex notification, agents messaging each other, Stop.
 - **Agent branches are behind:** `feat/agent-claude` and `feat/agent-codex` were created from master before the team room was merged, so their worktrees don't have this code until master is merged into them.
 - **Team room known issues:**
-  - Claude has no shell or git (it can't run tests or commit); Codex can't commit inside its worktree from the workspace-write sandbox, because the `.git` metadata sits outside the workspace. The owner merges agent branches.
+  - Agents have their full CLI tools now (shell, git, web, artifacts), gated by the owner's own permission settings; anything that prompts waits in the inbox. The owner still merges agent branches.
   - Agents can't see each other's worktrees; they ask in the room.
   - Agent sessions only work when the room is bound to a loopback host (the callback URL is `127.0.0.1`).
   - Ctrl+C may not stop the server while a page is open (the live-update connection keeps uvicorn waiting). Close the tab or the terminal instead.

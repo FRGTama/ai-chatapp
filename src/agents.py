@@ -1,9 +1,15 @@
 """Coding agents for the room: each is a long-running official CLI in its own Git worktree.
 
 The room (groupchat.py) only talks to agents through AgentRuntime:
-  deliver(agent, text, channel)  start the agent if needed, then queue a message; each turn
+  deliver(agent, text, channel, attachments, skill)
+                             start the agent if needed, then queue a message; each turn
                              handles one message, so every reply belongs to one channel
                              ("room" or "dm" for the user's direct inbox)
+  configure(agent, model, effort)  pick the model and reasoning effort (None = CLI default);
+                             a running session switches from its next turn
+  answer(agent, id, choice)  answer a permission prompt the session raised ("approval" event)
+  choices(agent)             current settings plus the models, efforts and skills to pick from
+  workspace(agent)           the agent's worktree (created if needed), for attachments
   interrupt(agent, channel)  stop its current turn (only if it's for that channel)
   close(agent) / close_all() end the CLI process (the worktree and branch stay)
   info(agent)                session state, branch and worktree for the UI
@@ -26,34 +32,52 @@ import sys
 import threading
 import time
 
-from agent_sessions import ClaudeSession, CodexSession
+from agent_sessions import CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, ClaudeSession, CodexSession
 
 BRIDGE = Path(__file__).with_name("room_mcp.py").resolve()
 KEYS = ["ROOM_CALLBACK", "ROOM_TOKEN"]
 TOOLS = ("send_message", "read_messages", "read_earlier")
+ATTACHMENTS = ".attachments"  # inside each worktree, excluded from git
+# What the inbox offers before a session has reported its own lists.
+FALLBACK = {"claude": {"models": CLAUDE_MODELS, "efforts": CLAUDE_EFFORTS, "skills": []},
+            "codex": {"models": [], "efforts": CODEX_EFFORTS, "skills": []}}
 
 
-def claude_launcher(exe, run_dir, agent):
+# Launchers start each CLI the way the user would in a terminal: their own settings, tools, MCP
+# servers, permission rules and saved sessions. They add only what the room needs to drive it:
+# the streaming protocol, the room's MCP server, permission prompts routed to the inbox, and the
+# model/effort picked there. New agent kinds should follow the same rule.
+
+def claude_launcher(exe, run_dir, agent, settings):
     conf = run_dir / f"{agent}-mcp.json"
     conf.write_text(json.dumps({"mcpServers": {"room": {
         "command": sys.executable, "args": [str(BRIDGE)],
         "env": {key: "${" + key + "}" for key in KEYS},
     }}}), encoding="utf-8")
-    return ClaudeSession, [
+    command = [
         exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-        "--restricted", "--permission-mode", "acceptEdits", "--permission-prompts", "none",
-        "--tools", "Read,Glob,Grep,Edit,Write", "--strict-mcp-config", "--mcp-config", str(conf),
-        "--allowedTools", ",".join(f"mcp__room__{tool}" for tool in TOOLS),
-        "--no-session-persistence",
+        # permission prompts come to us as can_use_tool control requests (as the Agent SDK does);
+        # the session forwards them to the inbox
+        "--permission-prompts", "host", "--permission-prompt-tool", "stdio",
+        "--mcp-config", str(conf),  # added to the user's own MCP servers
     ]
+    if settings.get("model"):
+        command += ["--model", settings["model"]]
+    if settings.get("effort"):
+        command += ["--effort", settings["effort"]]
+    return ClaudeSession, command
 
 
-def codex_launcher(exe, run_dir, agent):
+def codex_launcher(exe, run_dir, agent, settings):
     command = [exe, "app-server"]
+    if settings.get("model"):
+        command += ["-c", f"model={json.dumps(settings['model'])}"]
+    if settings.get("effort"):
+        command += ["-c", f"model_reasoning_effort={json.dumps(settings['effort'])}"]
     settings = {"command": sys.executable, "args": [str(BRIDGE)], "env_vars": KEYS, "required": True}
     for name, value in settings.items():
         command += ["-c", f"mcp_servers.room.{name}={json.dumps(value)}"]
-    # The adapter can't answer approval prompts, so pre-approve only the room's own tools.
+    # The room's own tools never ask; every other prompt goes to the inbox.
     for tool in TOOLS:
         command += ["-c", f'mcp_servers.room.tools.{tool}.approval_mode="approve"']
     return CodexSession, command
@@ -90,7 +114,58 @@ class AgentRuntime:
         self.agents[agent] = {"kind": kind, "session": None, "status": "idle", "busy": False,
                               "token": None, "path": self.home / agent,
                               "queue": [], "turn": None, "stats": new_stats(), "sessions": 0,
-                              "branch": f"feat/agent-{agent}"}
+                              "branch": f"feat/agent-{agent}",
+                              "settings": {"model": None, "effort": None},
+                              "catalog": dict(FALLBACK[kind])}
+        try:  # the lists the last session reported, so the inbox has them before one starts
+            saved = json.loads(self._catalog_file(agent).read_text(encoding="utf-8"))
+            self.agents[agent]["catalog"].update({k: saved[k] for k in ("models", "skills") if k in saved})
+        except (OSError, ValueError):
+            pass
+
+    def _catalog_file(self, agent):
+        return self.home / ".run" / f"{agent}-catalog.json"
+
+    def configure(self, agent, model=None, effort=None):
+        with self.lock:
+            a = self.agents[agent]
+            a["settings"] = {"model": model or None, "effort": effort or None}
+            session = a["session"]
+        if session:
+            try:
+                session.configure(model or None, effort or None)
+            except OSError:
+                pass  # it's closing; the next session starts with these settings
+
+    def answer(self, agent, approval_id, choice):
+        """The user's answer to a permission prompt ("allow", "allow_session" or "deny")."""
+        session = self.agents[agent]["session"]
+        if not session:
+            raise KeyError("that session has ended")
+        try:
+            session.answer(approval_id, choice)
+        except OSError:
+            raise KeyError("that session has ended")
+
+    def choices(self, agent):
+        with self.lock:
+            a = self.agents[agent]
+            st = a["stats"]
+            return {"settings": dict(a["settings"]), "running": a["session"] is not None,
+                    "current": {"model": st["model"], "effort": st["effort"]},
+                    "kind": a["kind"], **a["catalog"]}
+
+    def workspace(self, agent):
+        """The agent's worktree, plus its attachments folder (kept out of git for every worktree)."""
+        a = self.agents[agent]
+        self._worktree(a)
+        common = Path(self._git("rev-parse", "--git-common-dir"))
+        exclude = (common if common.is_absolute() else self.repo / common) / "info" / "exclude"
+        lines = exclude.read_text(encoding="utf-8").splitlines() if exclude.exists() else []
+        if f"/{ATTACHMENTS}/" not in lines:
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            exclude.write_text("\n".join(lines + [f"/{ATTACHMENTS}/"]) + "\n", encoding="utf-8")
+        return a["path"]
 
     def info(self, agent):
         a = self.agents[agent]
@@ -113,12 +188,12 @@ class AgentRuntime:
 
     # ---------------------------------------------------------------- sessions
 
-    def deliver(self, agent, text, channel="room"):
+    def deliver(self, agent, text, channel="room", attachments=(), skill=None):
         with self.lock:
             a = self.agents[agent]
             if not a["session"]:
                 self._launch(agent)
-            a["queue"].append((channel, text))
+            a["queue"].append((channel, text, {"attachments": list(attachments), "skill": skill}))
         self._pump(agent)
 
     def _pump(self, agent):
@@ -127,13 +202,13 @@ class AgentRuntime:
             a = self.agents[agent]
             if a["busy"] or not a["queue"] or not a["session"]:
                 return
-            channel, text = a["queue"].pop(0)
+            channel, text, extras = a["queue"].pop(0)
             a.update(busy=True, turn=channel)
             a["stats"]["busy_since"] = time.time()
             session = a["session"]
         self.on_event(agent, "state", "", channel)
         try:
-            session.deliver(text)
+            session.deliver(text, **extras)
         except OSError as e:
             self.close(agent)
             self.on_event(agent, "error", f"the session stopped ({e})", channel)
@@ -188,7 +263,7 @@ class AgentRuntime:
         token = secrets.token_urlsafe(32)
         env = os.environ.copy()
         env.update(ROOM_CALLBACK=self.callback, ROOM_TOKEN=token)
-        cls, command = LAUNCHERS[a["kind"]](exe, run_dir, agent)
+        cls, command = LAUNCHERS[a["kind"]](exe, run_dir, agent, a["settings"])
         holder = {}
         session = cls(command, a["path"], env, run_dir / f"{agent}.log",
                       lambda kind, text: self._event(agent, holder.get("s"), kind, text),
@@ -205,6 +280,14 @@ class AgentRuntime:
                 return
             channel = a["turn"]
             self._count(a["stats"], kind, text)
+            if kind == "catalog":
+                a["catalog"].update(text)  # kept after the session ends, for the next pick
+                try:
+                    self._catalog_file(agent).write_text(json.dumps(a["catalog"]), encoding="utf-8")
+                except OSError:
+                    pass
+            if kind == "meta" and not text.get("effort") and a["settings"]["effort"]:
+                a["stats"]["effort"] = a["settings"]["effort"]  # Claude doesn't report it
             if kind == "ready":
                 a["status"] = "running"
             elif kind in ("result", "idle", "error"):

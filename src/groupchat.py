@@ -20,7 +20,10 @@ The room logic here is framework-free; the HTTP layer lives in src/web/ (FastAPI
 Run:  .venv/Scripts/python src/groupchat.py   then open http://127.0.0.1:8765
 """
 
+import base64
+import binascii
 import json
+import mimetypes
 import queue
 import re
 import shutil
@@ -35,7 +38,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from agents import AgentRuntime
+from agents import ATTACHMENTS, AgentRuntime
 from routers import build_router
 
 HERE = Path(__file__).resolve().parent
@@ -43,6 +46,8 @@ DATA = HERE / "data"
 STATIC = HERE / "static"
 LOG = DATA / "groupchat.jsonl"
 AGENT_HOME = DATA / "agents"  # one worktree per coding agent, plus .run/ for logs
+AGENT_SETTINGS = DATA / "agent_settings.json"  # model/effort picked in each inbox
+MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES = 8, 20 * 1024 * 1024
 WORKDIR = Path(tempfile.gettempdir()) / "groupchat-agents"  # empty folder for CLI status checks
 
 DEFAULTS = {
@@ -282,10 +287,12 @@ FREE_RULES = (
 
 
 CAPABILITIES = {
-    "claude": "You are a long-running Claude Code session working in your own Git worktree. You "
-              "can read and edit files there, but you can't run commands (no shell, no git).",
-    "codex": "You are a long-running OpenAI Codex session working in your own Git worktree. You "
-             "can read and edit files there and run commands inside your sandbox.",
+    "claude": "You are a long-running Claude Code session, started like the user's own CLI, in "
+              "your own Git worktree. You have your usual tools, skills, MCP servers and settings; "
+              "anything that needs permission is asked in the user's inbox, as in a terminal.",
+    "codex": "You are a long-running OpenAI Codex session, started like the user's own CLI, in "
+             "your own Git worktree. You have your usual tools, skills and settings; anything "
+             "that needs approval is asked in the user's inbox, as in a terminal.",
     "ollama": f"You run locally through Ollama ({CFG['ollama_url']}) and have no tools: you can "
               "only write messages.",
 }
@@ -423,11 +430,41 @@ def on_agent_event(agent, kind, text, channel=None):
         if is_pass(reply) or (channel == "room" and HUB.stop_flag.is_set()):
             return
         HUB.post(agent, reply[:12000], **inbox)
+    elif kind in ("meta", "catalog"):
+        HUB.emit({"type": "agent_options", "id": agent})  # the inbox reloads its pickers
+    elif kind == "warning":
+        HUB.notice(f"{m['name']}: {text[:800]}", inbox["channel"])
+        HUB.emit({"type": "agent_options", "id": agent})
+    elif kind == "approval":
+        card = {k: text[k] for k in ("id", "title", "detail", "choices")}
+        msg = HUB.post(agent, "", "approval", approval={**card, "state": "pending"}, **inbox)
+        APPROVALS[card["id"]] = (agent, msg)
+        if channel == "room":
+            HUB.notice(f"{m['name']} is waiting for your approval in its inbox.")
     elif kind == "error":
         HUB.notice(f"{m['name']}: {text[:800]}", inbox["channel"])
     elif kind == "exit":
         HUB.notice(f"{m['name']}'s session ended ({text[:300]}). Its log is in "
                    f"src/data/agents/.run/{agent}.log.", inbox["channel"])
+    if kind in ("result", "idle", "error", "exit"):
+        expire_approvals(agent)
+
+
+APPROVALS = {}  # approval id -> (agent id, its inbox message), while the CLI waits for the user
+
+
+def settle_approval(approval_id, state):
+    agent, msg = APPROVALS.pop(approval_id, (None, None))
+    if msg:
+        msg["approval"]["state"] = state
+        HUB.emit({"type": "approval", "id": approval_id, "state": state})
+
+
+def expire_approvals(agent):
+    """A prompt still open when its turn or session ends can't be answered any more."""
+    for approval_id, (owner, _) in list(APPROVALS.items()):
+        if owner == agent:
+            settle_approval(approval_id, "expired")
 
 
 def agent_ready(m, channel):
@@ -447,24 +484,68 @@ def new_session_cursor(mid):
         LAST_SEEN.pop(mid, None)
 
 
-def deliver(mid, text, channel):
+def deliver(mid, text, channel, attachments=(), skill=None):
     m = MEMBERS[mid]
     new_session_cursor(mid)
     parts = [] if RUNTIME.running(mid) else [agent_brief(m)]
-    parts.append(text)
     try:
-        RUNTIME.deliver(mid, "\n\n".join(parts), channel)
+        if skill and parts:  # a skill's slash command has to start its message
+            RUNTIME.deliver(mid, parts.pop(), channel)
+        RUNTIME.deliver(mid, "\n\n".join(parts + [text]), channel, attachments, skill)
     except ValueError as e:
         HUB.notice(f"Couldn't reach {m['name']}: {e}", f"dm:{mid}")
 
 
-def send_direct(mid, text):
+def send_direct(mid, text, attachments=(), skill=None):
     """The user's message in an agent's inbox, delivered like typing into its CLI."""
     m = MEMBERS[mid]
     if not agent_ready(m, f"dm:{mid}"):
         return
     held = PENDING.pop(mid, [])
-    deliver(mid, "\n".join(held + [text]) if held else text, "dm")
+    if held:  # held room notifications go after the text when it starts with a skill command
+        text = "\n".join([text] + held if skill else held + [text])
+    deliver(mid, text, "dm", attachments, skill)
+
+
+def save_attachments(mid, files):
+    """Write the user's files into the agent's worktree (.attachments/, ignored by git), so the
+    agent can open them with its own file tools. Images are also sent inline."""
+    if len(files) > MAX_ATTACHMENTS:
+        raise ValueError(f"attach at most {MAX_ATTACHMENTS} files")
+    decoded = []
+    for f in files:
+        try:
+            data = base64.b64decode(f.get("data") or "", validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError(f"couldn't read {f.get('name') or 'a file'}")
+        if len(data) > MAX_ATTACHMENT_BYTES:
+            raise ValueError(f"{f.get('name')} is over {MAX_ATTACHMENT_BYTES // 2**20} MB")
+        decoded.append((f, data))
+    folder = RUNTIME.workspace(mid) / ATTACHMENTS
+    folder.mkdir(exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    saved = []
+    for i, (f, data) in enumerate(decoded):
+        name = re.sub(r"[^\w.\- ]+", "_", Path(str(f.get("name") or "file")).name).strip(" .")[:80] or "file"
+        path = folder / f"{stamp}-{i}-{name}"
+        path.write_bytes(data)
+        mime = f.get("type") or mimetypes.guess_type(name)[0] or "application/octet-stream"
+        if mime not in ("image/png", "image/jpeg", "image/gif", "image/webp") and mime.startswith("image/"):
+            mime = "application/octet-stream"  # only formats both CLIs accept go inline
+        saved.append({"name": name, "path": str(path), "rel": f"{ATTACHMENTS}/{path.name}",
+                      "mime": mime, "size": len(data)})
+    return saved
+
+
+def load_agent_settings():
+    try:
+        saved = json.loads(AGENT_SETTINGS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    for mid, m in MEMBERS.items():
+        if is_agent(mid):
+            s = {**CFG["agents"].get("settings", {}).get(mid, {}), **saved.get(mid, {})}
+            RUNTIME.configure(mid, s.get("model"), s.get("effort"))
 
 
 def send_to_agent(mid, free=False):
@@ -722,6 +803,7 @@ class ChatService:
         for m in MEMBERS.values():
             if is_agent(m["id"]):
                 RUNTIME.register(m["id"], m["kind"])
+        load_agent_settings()
 
     def start(self):
         WORKDIR.mkdir(exist_ok=True)
@@ -768,21 +850,82 @@ class ChatService:
                 RUNTIME.interrupt(mid, "room")  # direct inboxes have their own Stop
         HUB.notice("Stopped.")
 
-    def direct(self, agent, text):
-        """Send the user's private message to one coding agent's inbox."""
+    def direct(self, agent, text, attachments=None, skill=None):
+        """Send the user's private message to one coding agent's inbox, optionally with files
+        (dicts with "name", "type" and base64 "data") and a skill from agent_options()."""
         if agent not in MEMBERS or not is_agent(agent):
             raise KeyError("unknown agent")
         text = str(text or "").strip()
-        if not text:
+        picked = None
+        if skill:
+            picked = next((s for s in RUNTIME.choices(agent)["skills"] if s["name"] == skill), None)
+            if not picked:
+                raise ValueError(f"{MEMBERS[agent]['name']} has no skill named '{skill}'")
+        if not text and not attachments and not picked:
             raise ValueError("empty message")
-        HUB.post("you", text, channel=f"dm:{agent}")
-        threading.Thread(target=send_direct, args=(agent, text), daemon=True).start()
+        files = save_attachments(agent, attachments) if attachments else []
+        extra = {}
+        if files:
+            extra["attachments"] = [{k: f[k] for k in ("name", "rel", "mime", "size")} for f in files]
+        if picked:
+            extra["skill"] = picked["name"]
+        HUB.post("you", text, channel=f"dm:{agent}", **extra)
+        text = text or ("See the attached files." if files else "")  # a skill alone runs as is
+        threading.Thread(target=send_direct, args=(agent, text, files, picked), daemon=True).start()
+
+    def approve(self, agent, approval_id, choice):
+        """Answer an agent's permission prompt: "allow", "allow_session" or "deny"."""
+        if choice not in ("allow", "allow_session", "deny"):
+            raise ValueError("choice must be allow, allow_session or deny")
+        owner, msg = APPROVALS.get(approval_id, (None, None))
+        if owner != agent:
+            raise KeyError("that request is no longer waiting")
+        try:
+            RUNTIME.answer(agent, approval_id, choice)
+        except KeyError:
+            settle_approval(approval_id, "expired")
+            raise
+        settle_approval(approval_id, choice)
+
+    def agent_options(self, agent):
+        """The inbox's pickers: the agent's model/effort settings and what it can choose from."""
+        if agent not in MEMBERS or not is_agent(agent):
+            raise KeyError("unknown agent")
+        return RUNTIME.choices(agent)
+
+    def set_agent_settings(self, agent, model=None, effort=None):
+        """Pick the agent's model and reasoning effort (empty = the CLI's default). A running
+        session switches from its next turn; the choice is kept across restarts."""
+        if agent not in MEMBERS or not is_agent(agent):
+            raise KeyError("unknown agent")
+        model, effort = (str(v).strip() or None if v else None for v in (model, effort))
+        if model and not re.fullmatch(r"[\w.\-:\[\]/]{1,80}", model):
+            raise ValueError("that doesn't look like a model name")
+        if effort and not re.fullmatch(r"[a-z]{1,16}", effort):
+            raise ValueError("that doesn't look like an effort level")
+        RUNTIME.configure(agent, model, effort)
+        try:
+            saved = json.loads(AGENT_SETTINGS.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = {}
+        saved[agent] = {"model": model, "effort": effort}
+        DATA.mkdir(exist_ok=True)
+        AGENT_SETTINGS.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+        name = MEMBERS[agent]["name"]
+        when = "from its next turn" if RUNTIME.running(agent) else "when its session starts"
+        HUB.notice(f"{name} will use model {model or 'default'}, effort {effort or 'default'} ({when}).",
+                   f"dm:{agent}")
+        HUB.emit({"type": "agent_options", "id": agent})
+        return RUNTIME.choices(agent)
 
     def stop_agent(self, agent):
         """Stop the agent's current direct turn and anything queued in its inbox."""
         if agent not in MEMBERS or not is_agent(agent):
             raise KeyError("unknown agent")
-        RUNTIME.interrupt(agent, "dm")
+        RUNTIME.interrupt(agent, "dm")  # the session denies any prompt still waiting
+        for approval_id, (owner, _) in list(APPROVALS.items()):
+            if owner == agent:
+                settle_approval(approval_id, "deny")
         HUB.notice("Stopped.", f"dm:{agent}")
 
     def profile(self, member_id):
@@ -816,6 +959,8 @@ class ChatService:
 
     def end_agents(self):
         RUNTIME.close_all()
+        for mid in MEMBERS:
+            expire_approvals(mid)
         HUB.notice("Agent sessions ended. Their worktrees and branches are kept.")
 
     def reset(self, channel=None):

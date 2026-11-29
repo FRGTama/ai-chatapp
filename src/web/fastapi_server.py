@@ -26,13 +26,33 @@ class ModeBody(BaseModel):
     mode: str
 
 
+class Attachment(BaseModel):
+    name: str = Field(max_length=200)
+    type: str | None = Field(default=None, max_length=120)
+    data: str = Field(max_length=28_000_000)  # base64, about 20 MB of file
+
+
 class DirectBody(BaseModel):
     to: str
-    text: str
+    text: str = ""
+    attachments: list[Attachment] = Field(default_factory=list, max_length=8)
+    skill: str | None = Field(default=None, max_length=200)
 
 
 class AgentBody(BaseModel):
     id: str
+
+
+class ApprovalBody(BaseModel):
+    id: str  # the agent
+    approval: str
+    choice: str  # allow | allow_session | deny
+
+
+class AgentSettingsBody(BaseModel):
+    id: str
+    model: str | None = None
+    effort: str | None = None
 
 
 class ResetBody(BaseModel):
@@ -118,11 +138,24 @@ def create_app(service):
 
     @app.post("/api/direct")
     def direct(body: DirectBody):
-        return call(service.direct, body.to, body.text)
+        return call(service.direct, body.to, body.text,
+                    [a.model_dump() for a in body.attachments], body.skill)
 
     @app.post("/api/agents/stop")
     def stop_agent(body: AgentBody):
         return call(service.stop_agent, body.id)
+
+    @app.post("/api/agents/approve")
+    def approve(body: ApprovalBody):
+        return call(service.approve, body.id, body.approval, body.choice)
+
+    @app.get("/api/agents/{agent_id}/options")
+    def agent_options(agent_id: str):
+        return call(service.agent_options, agent_id)
+
+    @app.post("/api/agents/settings")
+    def agent_settings(body: AgentSettingsBody):
+        return call(service.set_agent_settings, body.id, body.model, body.effort)
 
     @app.post("/api/member")
     def member(body: MemberBody):

@@ -12,9 +12,23 @@ Each class wraps one official CLI process and reports events to `on_event(kind, 
   limits   dict: the subscription's rate-limit windows, as the CLI reports them
   idle     Codex finished a turn
   error    the turn failed
-`deliver(text)` sends a message in, `interrupt()` stops the current turn, `close()` ends it.
+  catalog  dict: what the inbox can pick, {"models": [{"id", "name", "efforts"}], "skills":
+           [{"name", "description", "path"}]}, once the CLI reports it
+  warning  something to tell the user that doesn't end the turn (a setting was refused)
+  approval dict: the CLI asks permission like it would in a terminal, {"id", "title", "detail",
+           "choices"}; the turn waits until answer(id, choice) ("allow", "allow_session" or
+           "deny"). Anything left unanswered is denied on interrupt.
+`deliver(text, attachments=(), skill=None)` sends a message in (attachments: dicts with "path",
+"name", "mime" and "rel", the path relative to the worktree; skill: a catalog skill to use),
+`configure(model, effort)` changes the model and reasoning effort (None = the CLI's default),
+`interrupt()` stops the current turn, `close()` ends it.
+
+Agents run as the user would run the CLI: their own settings, tools, MCP servers and permission
+rules. The room adds only what it needs: the streaming protocol, its room tools (which never ask
+permission) and answering permission prompts through the inbox.
 """
 
+import base64
 import json
 import os
 import re
@@ -38,6 +52,33 @@ def claude_step(name, args):
     if name.startswith("mcp__"):
         return "used " + name.removeprefix("mcp__").replace("__", ".")
     return name
+
+
+# Used until the CLI reports its own lists (Claude's initialize reply, Codex's model/list).
+CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+CLAUDE_MODELS = [{"id": a, "name": a.capitalize(), "efforts": CLAUDE_EFFORTS}
+                 for a in ("opus", "sonnet", "haiku")]
+CODEX_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"]
+
+
+def is_image(attachment):
+    return (attachment.get("mime") or "").startswith("image/")
+
+
+def attachment_note(attachments):
+    """The line that tells an agent where the user's files were saved in its worktree."""
+    if not attachments:
+        return ""
+    files = ", ".join(f"`{a['rel']}`" for a in attachments)
+    return f"\n\n[Attached by the user, saved in your worktree: {files}]"
+
+
+ROOM_TOOL_PREFIX = "mcp__room__"  # the room's own tools are pre-approved
+CHOICES = ["allow", "allow_session", "deny"]
+
+
+def skill_note(skill, how):
+    return f"[The user picked the skill `{skill['name']}` for this message: {how}]\n\n" if skill else ""
 
 
 def claude_limits(info):
@@ -96,6 +137,8 @@ class Session:
         self.on_event, self.on_exit = on_event, on_exit
         self.write_lock = threading.Lock()
         self.closing = threading.Event()
+        self.approvals = {}  # approval id -> respond(choice), while the CLI waits for the user
+        self.approvals_lock = threading.Lock()
         with log_path.open("ab") as stderr:
             self.process = subprocess.Popen(
                 command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -105,6 +148,30 @@ class Session:
 
     def start(self):
         threading.Thread(target=self._read, daemon=True).start()
+
+    # ---- permission prompts, answered by the user in the inbox
+
+    def ask(self, title, detail, respond, choices=CHOICES):
+        key = uuid.uuid4().hex[:12]
+        with self.approvals_lock:
+            self.approvals[key] = respond
+        self.on_event("approval", {"id": key, "title": title, "detail": detail, "choices": list(choices)})
+
+    def answer(self, key, choice):
+        with self.approvals_lock:
+            respond = self.approvals.pop(key, None)
+        if not respond:
+            raise KeyError("that request is no longer waiting")
+        respond(choice if choice in CHOICES else "deny")
+
+    def deny_pending(self):
+        with self.approvals_lock:
+            pending, self.approvals = list(self.approvals.values()), {}
+        for respond in pending:
+            try:
+                respond("deny")
+            except OSError:
+                pass
 
     def write(self, packet):
         with self.write_lock:
@@ -169,19 +236,109 @@ class Session:
 class ClaudeSession(Session):
     interrupted = False
 
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.controls = {}  # request_id -> what it asked for, to read its control_response
+
+    def start(self):
+        super().start()
+        self.control({"subtype": "initialize"}, "initialize")  # lists models and slash commands
+
+    def control(self, request, what):
+        request_id = uuid.uuid4().hex
+        self.controls[request_id] = what
+        self.write({"type": "control_request", "request_id": request_id, "request": request})
+
     def interrupt(self):
         self.interrupted = True
-        self.write({"type": "control_request", "request_id": uuid.uuid4().hex,
-                    "request": {"subtype": "interrupt"}})
+        self.deny_pending()
+        self.control({"subtype": "interrupt"}, "interrupt")
 
-    def deliver(self, text, priority=False):
-        packet = {"type": "user", "message": {"role": "user", "content": text},
+    def reply(self, request_id, response=None, error=None):
+        body = ({"subtype": "error", "request_id": request_id, "error": error} if error else
+                {"subtype": "success", "request_id": request_id, "response": response or {}})
+        self.write({"type": "control_response", "response": body})
+
+    def handle_request(self, packet):
+        """The CLI asking its host (us) something: tool permission prompts, like the terminal's."""
+        request_id, request = packet.get("request_id"), packet.get("request") or {}
+        if request.get("subtype") != "can_use_tool":
+            self.reply(request_id, error="The team room doesn't handle this request.")
+            return
+        tool, args = request.get("tool_name", "tool"), request.get("input") or {}
+        suggestions = request.get("permission_suggestions") or []
+        if tool.startswith(ROOM_TOOL_PREFIX):
+            self.reply(request_id, {"behavior": "allow", "updatedInput": args})
+            return
+
+        def respond(choice):
+            if choice == "deny":
+                self.reply(request_id, {"behavior": "deny", "message": "The user denied this."})
+            else:
+                allowed = {"behavior": "allow", "updatedInput": args}
+                if choice == "allow_session" and suggestions:
+                    allowed["updatedPermissions"] = suggestions
+                self.reply(request_id, allowed)
+
+        target = next((args[k] for k in ("command", "file_path", "path", "url", "pattern", "query")
+                       if args.get(k)), None)
+        name = tool.removeprefix("mcp__").replace("__", ".")
+        title = f"use {name}" + (f" `{short(target, 300)}`" if target else "")
+        detail = args.get("description") or ("" if target or not args
+                                             else short(json.dumps(args, ensure_ascii=False), 600))
+        self.ask(title, str(detail), respond, CHOICES if suggestions else ["allow", "deny"])
+
+    def configure(self, model=None, effort=None):
+        """Both apply from the next turn, without restarting the session."""
+        self.control({"subtype": "set_model", "model": model or "default"}, f"the model to {model or 'default'}")
+        self.control({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}},
+                     f"the effort to {effort or 'default'}")
+        self.on_event("meta", {"model": model or "default", "effort": effort or "default"})
+
+    def deliver(self, text, priority=False, attachments=(), skill=None):
+        # A skill runs as its slash command, which must start the message (the room sends the
+        # brief separately for a new session). The CLI lists skills and built-ins alike.
+        text = (f"/{skill['name']} " if skill else "") + text + attachment_note(attachments)
+        content = text
+        images = [a for a in attachments if is_image(a)]
+        if images:
+            content = [{"type": "text", "text": text}]
+            for a in images:
+                with open(a["path"], "rb") as f:
+                    data = base64.b64encode(f.read()).decode()
+                content.append({"type": "image", "source": {"type": "base64", "media_type": a["mime"],
+                                                            "data": data}})
+        packet = {"type": "user", "message": {"role": "user", "content": content},
                   "parent_tool_use_id": None}
         if priority:
             packet["priority"] = "next"
         self.write(packet)
 
+    def handle_control(self, packet):
+        reply = packet.get("response") or {}
+        what = self.controls.pop(reply.get("request_id"), None)
+        if reply.get("subtype") == "error":
+            if what not in (None, "interrupt", "initialize"):
+                self.on_event("warning", f"Couldn't set {what}: {reply.get('error')}")
+            return
+        if what != "initialize":
+            return
+        body = reply.get("response") or {}
+        models = [{"id": m.get("value"), "name": m.get("displayName") or m.get("value"),
+                   "description": m.get("description") or "",
+                   "efforts": m.get("supportedEffortLevels") or []}
+                  for m in body.get("models") or [] if m.get("value") not in (None, "default")]
+        skills = [{"name": c.get("name"), "description": c.get("description") or ""}
+                  for c in body.get("commands") or [] if c.get("name")]
+        self.on_event("catalog", {k: v for k, v in (("models", models), ("skills", skills)) if v})
+
     def handle(self, packet):
+        if packet.get("type") == "control_response":
+            self.handle_control(packet)
+            return
+        if packet.get("type") == "control_request":
+            self.handle_request(packet)
+            return
         if packet.get("type") == "system" and packet.get("subtype") == "init":
             self.on_event("meta", {"model": packet.get("model"),
                                    "version": packet.get("claude_code_version")})
@@ -225,6 +382,7 @@ class CodexSession(Session):
         self.turn_id = None
         self.starting_turn = False
         self.last_completed = None
+        self.overrides = {}  # model/effort sent with each turn/start
 
     def start(self):
         self.request("initialize", {"clientInfo": {
@@ -238,43 +396,89 @@ class CodexSession(Session):
         self.write({"id": self.next_id, "method": method, "params": params})
 
     @staticmethod
-    def input(text):
-        return [{"type": "text", "text": text}]
+    def input(text, attachments=(), skill=None):
+        items = [{"type": "text", "text": skill_note(skill, "follow it") + text + attachment_note(attachments)}]
+        items += [{"type": "localImage", "path": a["path"]} for a in attachments if is_image(a)]
+        if skill and skill.get("path"):
+            items.append({"type": "skill", "name": skill["name"], "path": skill["path"]})
+        return items
+
+    def configure(self, model=None, effort=None):
+        """Applies from the next turn. Codex overrides stick, so "default" keeps the last choice
+        until the session restarts (the launcher then leaves it out)."""
+        with self.lock:
+            self.overrides.update({k: v for k, v in (("model", model), ("effort", effort)) if v})
+        self.on_event("meta", {"model": self.overrides.get("model"), "effort": self.overrides.get("effort")})
 
     def interrupt(self):
+        self.deny_pending()
         with self.lock:
             self.inbox.clear()
             if self.thread_id and self.turn_id:
                 self.request("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id})
 
-    def deliver(self, text, priority=False):
+    def deliver(self, text, priority=False, attachments=(), skill=None):
+        items = self.input(text, attachments, skill)
         with self.lock:
             if priority and self.turn_id:
                 self.request("turn/steer", {
-                    "threadId": self.thread_id, "expectedTurnId": self.turn_id,
-                    "input": self.input(text),
-                }, original=text)
+                    "threadId": self.thread_id, "expectedTurnId": self.turn_id, "input": items,
+                }, original=items)
             else:
-                self.inbox.append(text)
+                self.inbox.append(items)
                 self.advance()
 
     def advance(self):
         if not self.thread_id or self.turn_id or self.starting_turn or not self.inbox:
             return
-        text = "\n\n".join(self.inbox)
+        items = [item for message in self.inbox for item in message]
         self.inbox.clear()
         self.starting_turn = True
-        self.request("turn/start", {"threadId": self.thread_id, "input": self.input(text)})
+        self.request("turn/start", {"threadId": self.thread_id, "input": items, **self.overrides})
+
+    def server_request(self, packet):
+        """Codex asking the client: approval prompts go to the user, like in its terminal UI."""
+        rid, method, params = packet["id"], packet["method"], packet.get("params") or {}
+        send = lambda result: self.write({"id": rid, "result": result})
+        modern = {"allow": "accept", "allow_session": "acceptForSession", "deny": "decline"}
+        legacy = {"allow": "approved", "allow_session": "approved_for_session", "deny": "denied"}
+        if method == "item/commandExecution/requestApproval":
+            command = params.get("command") or "a command"
+            command = " ".join(command) if isinstance(command, list) else str(command)
+            detail = " · ".join(x for x in (params.get("reason"), params.get("cwd") and f"in {params['cwd']}") if x)
+            self.ask(f"run `{short(command, 300)}`", detail, lambda c: send({"decision": modern[c]}))
+        elif method == "item/fileChange/requestApproval":
+            detail = " · ".join(x for x in (params.get("reason"),
+                                            params.get("grantRoot") and f"write access to {params['grantRoot']}") if x)
+            self.ask("edit files", detail, lambda c: send({"decision": modern[c]}))
+        elif method == "execCommandApproval":
+            command = " ".join(params.get("command") or []) or "a command"
+            self.ask(f"run `{short(command, 300)}`", params.get("reason") or "",
+                     lambda c: send({"decision": legacy[c]}))
+        elif method == "applyPatchApproval":
+            files = ", ".join(params.get("fileChanges") or {}) or "files"
+            self.ask(f"edit {short(files, 300)}", params.get("reason") or "",
+                     lambda c: send({"decision": legacy[c]}))
+        elif method == "item/permissions/requestApproval":
+            wanted = params.get("permissions") or {}
+            self.ask("get extra permissions", short(json.dumps(wanted, ensure_ascii=False), 600),
+                     lambda c: send({"permissions": {} if c == "deny" else wanted,
+                                     "scope": "session" if c == "allow_session" else "turn"}))
+        elif method == "mcpServer/elicitation/request":
+            self.ask(f"answer {params.get('serverName', 'a tool server')}", params.get("message") or "",
+                     lambda c: send({"action": "decline"} if c == "deny" else {"action": "accept", "content": {}}),
+                     ["allow", "deny"])
+        else:
+            self.write({"id": rid, "error": {
+                "code": -32601, "message": "The team room doesn't handle this request."}})
 
     def handle(self, packet):
         event = None
+        if packet.get("method") and "id" in packet:
+            self.server_request(packet)
+            return
         with self.lock:
             method = packet.get("method")
-            if method and "id" in packet:
-                self.write({"id": packet["id"], "error": {
-                    "code": -32601, "message": "This coding room does not handle approval requests",
-                }})
-                return
             if "id" in packet:
                 event = self.handle_response(packet)
             elif method == "turn/started":
@@ -318,6 +522,8 @@ class CodexSession(Session):
         if error:
             if method == "turn/interrupt":
                 return None  # the turn had already ended
+            if method in ("model/list", "skills/list"):
+                return None  # the inbox keeps its fallback lists
             if method == "turn/steer":
                 # A turn can end between reading its ID and submitting the message.
                 self.inbox.insert(0, original)
@@ -326,6 +532,10 @@ class CodexSession(Session):
             if method == "turn/start":
                 self.starting_turn = False
                 self.turn_id = None
+                if self.overrides:  # most likely a model or effort it refused; don't repeat it
+                    self.overrides = {}
+                    self.on_event("warning", "Codex refused the turn, so the model and effort "
+                                             "went back to its defaults.")
                 self.advance()
             else:
                 raise ValueError(error.get("message", str(error)))
@@ -334,16 +544,29 @@ class CodexSession(Session):
         result = packet.get("result", {})
         if method == "initialize":
             self.write({"method": "initialized"})
-            self.request("thread/start", {
-                "cwd": self.process_cwd, "sandbox": "workspace-write",
-                "approvalPolicy": "never", "ephemeral": True,
-            })
+            # Sandbox and approval policy come from the user's own Codex config, like in a terminal.
+            self.request("thread/start", {"cwd": self.process_cwd})
         elif method == "thread/start":
             self.thread_id = result["thread"]["id"]
             self.on_event("meta", {"model": result.get("model"),
                                    "effort": result.get("reasoningEffort")})
+            self.request("model/list", {})
+            self.request("skills/list", {"cwds": [self.process_cwd]})
             self.advance()
             return ("ready", "")
+        elif method == "model/list":
+            models = [{"id": m.get("model") or m.get("id"), "name": m.get("displayName") or m.get("model"),
+                       "description": m.get("description") or "",
+                       "efforts": [e.get("reasoningEffort") for e in m.get("supportedReasoningEfforts") or []]
+                       or CODEX_EFFORTS}
+                      for m in result.get("data") or [] if not m.get("hidden")]
+            return ("catalog", {"models": models}) if models else None
+        elif method == "skills/list":
+            skills = [{"name": k["name"], "path": k["path"],
+                       "description": k.get("shortDescription") or k.get("description") or ""}
+                      for entry in result.get("data") or [] for k in entry.get("skills") or []
+                      if k.get("enabled", True)]
+            return ("catalog", {"skills": skills})
         elif method == "turn/start":
             self.starting_turn = False
             turn_id = result["turn"]["id"]
