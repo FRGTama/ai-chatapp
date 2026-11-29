@@ -160,6 +160,9 @@ class CodingRoom:
             command = [exe, "app-server"]
             for name, value in settings.items():
                 command += ["-c", f"mcp_servers.coding_room.{name}={json.dumps(value)}"]
+            # The adapter can't answer approval prompts, so pre-approve only the room's own tools.
+            for tool in ("send_message", "read_messages"):
+                command += ["-c", f'mcp_servers.coding_room.tools.{tool}.approval_mode="approve"']
         log_path = self.data / run["id"] / f"{agent}.log"
         return cls(
             command, run["paths"][agent], env, log_path,
