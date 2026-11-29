@@ -21,6 +21,7 @@ Each class wraps one official CLI process and reports events to `on_event(kind, 
 `deliver(text, attachments=(), skill=None)` sends a message in (attachments: dicts with "path",
 "name", "mime" and "rel", the path relative to the worktree; skill: a catalog skill to use),
 `configure(model, effort)` changes the model and reasoning effort (None = the CLI's default),
+`set_permission(mode)` picks one of the class's PERMISSIONS (None = the user's own CLI setting),
 `interrupt()` stops the current turn, `close()` ends it.
 
 Agents run as the user would run the CLI: their own settings, tools, MCP servers and permission
@@ -59,6 +60,33 @@ CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 CLAUDE_MODELS = [{"id": a, "name": a.capitalize(), "efforts": CLAUDE_EFFORTS}
                  for a in ("opus", "sonnet", "haiku")]
 CODEX_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"]
+
+# Permission modes the inbox offers; None (not listed) keeps the user's own CLI setting.
+# Claude Code's --permission-mode values, switched live with set_permission_mode.
+CLAUDE_PERMISSIONS = [
+    {"id": "default", "name": "Ask", "description": "Asks before edits and commands"},
+    {"id": "acceptEdits", "name": "Accept edits", "description": "Edits files without asking; asks for commands"},
+    {"id": "plan", "name": "Plan", "description": "Reads and plans only; changes nothing"},
+    {"id": "auto", "name": "Auto", "description": "A safety check approves routine actions; asks for risky ones"},
+    {"id": "dontAsk", "name": "Don't ask", "description": "Never asks; denies what isn't pre-allowed"},
+    {"id": "bypassPermissions", "name": "Bypass permissions",
+     "description": "Never asks and allows everything (from a new session)"},
+]
+# Codex presets, sent as turn/start overrides (approval policy, sandbox, approvals reviewer).
+CODEX_PRESETS = {
+    "read-only": {"approvalPolicy": "on-request", "sandboxPolicy": {"type": "readOnly"}},
+    "auto": {"approvalPolicy": "on-request", "sandboxPolicy": {"type": "workspaceWrite"}},
+    "auto-review": {"approvalPolicy": "on-request", "sandboxPolicy": {"type": "workspaceWrite"},
+                    "approvalsReviewer": "auto_review"},
+    "full-access": {"approvalPolicy": "never", "sandboxPolicy": {"type": "dangerFullAccess"}},
+}
+CODEX_PERMISSIONS = [
+    {"id": "read-only", "name": "Read only", "description": "Reads files; asks before any change"},
+    {"id": "auto", "name": "Auto", "description": "Works in its worktree; asks to go outside it"},
+    {"id": "auto-review", "name": "Auto-review",
+     "description": "Like Auto, but a reviewer agent answers the prompts instead of you"},
+    {"id": "full-access", "name": "Full access", "description": "No sandbox and never asks"},
+]
 
 
 def is_image(attachment):
@@ -239,10 +267,16 @@ class ClaudeSession(Session):
     def __init__(self, *args):
         super().__init__(*args)
         self.controls = {}  # request_id -> what it asked for, to read its control_response
+        self.base_permission = None  # the mode the user's own settings started it in
 
     def start(self):
         super().start()
         self.control({"subtype": "initialize"}, "initialize")  # lists models and slash commands
+
+    def set_permission(self, mode):
+        """Live, from the next tool call. None goes back to the mode the session started in."""
+        mode = mode or self.base_permission or "default"
+        self.control({"subtype": "set_permission_mode", "mode": mode}, f"the permission mode to {mode}")
 
     def control(self, request, what):
         request_id = uuid.uuid4().hex
@@ -321,9 +355,14 @@ class ClaudeSession(Session):
             if what not in (None, "interrupt", "initialize"):
                 self.on_event("warning", f"Couldn't set {what}: {reply.get('error')}")
             return
+        body = reply.get("response") or {}
+        if what and what.startswith("the permission mode") and body.get("mode"):
+            self.on_event("meta", {"permission": body["mode"]})
         if what != "initialize":
             return
-        body = reply.get("response") or {}
+        if self.base_permission is None:
+            self.base_permission = body.get("current_permission_mode")
+            self.on_event("meta", {"permission": self.base_permission})
         models = [{"id": m.get("value"), "name": m.get("displayName") or m.get("value"),
                    "description": m.get("description") or "",
                    "efforts": m.get("supportedEffortLevels") or []}
@@ -343,6 +382,8 @@ class ClaudeSession(Session):
             self.on_event("meta", {"model": packet.get("model"),
                                    "version": packet.get("claude_code_version")})
             self.on_event("ready", "")
+        if packet.get("type") == "system" and packet.get("permissionMode"):
+            self.on_event("meta", {"permission": packet["permissionMode"]})
         if packet.get("type") == "rate_limit_event" and packet.get("rate_limit_info"):
             self.on_event("limits", claude_limits(packet["rate_limit_info"]))
         if packet.get("type") == "assistant" and not packet.get("parent_tool_use_id"):
@@ -383,6 +424,8 @@ class CodexSession(Session):
         self.starting_turn = False
         self.last_completed = None
         self.overrides = {}  # model/effort sent with each turn/start
+        self.policy = {}  # permission overrides sent with each turn/start
+        self.base_policy = None  # the user's own config, from thread/start
 
     def start(self):
         self.request("initialize", {"clientInfo": {
@@ -410,6 +453,15 @@ class CodexSession(Session):
             self.overrides.update({k: v for k, v in (("model", model), ("effort", effort)) if v})
         self.on_event("meta", {"model": self.overrides.get("model"), "effort": self.overrides.get("effort")})
 
+    def set_permission(self, mode):
+        """Applies from the next turn. None goes back to the policy the thread started with."""
+        with self.lock:
+            if mode in CODEX_PRESETS:
+                self.policy = {"approvalsReviewer": "user", **CODEX_PRESETS[mode]}
+            else:
+                self.policy = dict(self.base_policy or {})
+        self.on_event("meta", {"permission": mode})
+
     def interrupt(self):
         self.deny_pending()
         with self.lock:
@@ -434,7 +486,7 @@ class CodexSession(Session):
         items = [item for message in self.inbox for item in message]
         self.inbox.clear()
         self.starting_turn = True
-        self.request("turn/start", {"threadId": self.thread_id, "input": items, **self.overrides})
+        self.request("turn/start", {"threadId": self.thread_id, "input": items, **self.overrides, **self.policy})
 
     def server_request(self, packet):
         """Codex asking the client: approval prompts go to the user, like in its terminal UI."""
@@ -532,10 +584,10 @@ class CodexSession(Session):
             if method == "turn/start":
                 self.starting_turn = False
                 self.turn_id = None
-                if self.overrides:  # most likely a model or effort it refused; don't repeat it
-                    self.overrides = {}
-                    self.on_event("warning", "Codex refused the turn, so the model and effort "
-                                             "went back to its defaults.")
+                if self.overrides or self.policy:  # most likely a setting it refused; don't repeat it
+                    self.overrides, self.policy = {}, {}
+                    self.on_event("warning", "Codex refused the turn, so the model, effort and "
+                                             "permissions went back to its defaults.")
                 self.advance()
             else:
                 raise ValueError(error.get("message", str(error)))
@@ -548,6 +600,10 @@ class CodexSession(Session):
             self.request("thread/start", {"cwd": self.process_cwd})
         elif method == "thread/start":
             self.thread_id = result["thread"]["id"]
+            self.base_policy = {k: v for k, v in (("approvalPolicy", result.get("approvalPolicy")),
+                                                  ("sandboxPolicy", result.get("sandbox")),
+                                                  ("approvalsReviewer", result.get("approvalsReviewer")))
+                                if v is not None}
             self.on_event("meta", {"model": result.get("model"),
                                    "effort": result.get("reasoningEffort")})
             self.request("model/list", {})

@@ -26,6 +26,10 @@ class ModeBody(BaseModel):
     mode: str
 
 
+class MaxTurnsBody(BaseModel):
+    max_turns: int | None = Field(ge=1, le=10000)  # null = unlimited
+
+
 class Attachment(BaseModel):
     name: str = Field(max_length=200)
     type: str | None = Field(default=None, max_length=120)
@@ -53,6 +57,7 @@ class AgentSettingsBody(BaseModel):
     id: str
     model: str | None = None
     effort: str | None = None
+    permission: str | None = None
 
 
 class ResetBody(BaseModel):
@@ -155,7 +160,8 @@ def create_app(service):
 
     @app.post("/api/agents/settings")
     def agent_settings(body: AgentSettingsBody):
-        return call(service.set_agent_settings, body.id, body.model, body.effort)
+        return call(service.set_agent_settings, body.id, body.model, body.effort,
+                    body.permission)
 
     @app.post("/api/member")
     def member(body: MemberBody):
@@ -164,6 +170,10 @@ def create_app(service):
     @app.post("/api/mode")
     def mode(body: ModeBody):
         return call(service.set_mode, body.mode)
+
+    @app.post("/api/max-turns")
+    def max_turns(body: MaxTurnsBody):
+        return call(service.set_max_turns, body.max_turns)
 
     @app.post("/api/refresh")
     def refresh():

@@ -125,6 +125,23 @@
   .chip button { background: transparent; color: var(--muted); padding: 0 2px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 3px 0; }
   .chips .chip { color: var(--muted); }
+  .turns { position: relative; flex: none; }
+  #config-btn { font-size: 13px; padding: 4px 10px; white-space: nowrap; }
+  #config-menu { position: absolute; top: calc(100% + 8px); right: 0; width: 260px; padding: 10px; z-index: 20;
+                 background: #232428; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.5); }
+  .config-title { font-size: 12px; font-weight: 600; text-transform: uppercase; color: var(--muted); margin: 0 2px 8px; }
+  #presets { display: grid; gap: 4px; }
+  #presets button { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; text-align: left;
+                    background: var(--bg-3); color: var(--text); padding: 7px 10px; font-size: 13px; }
+  #presets button span { color: var(--muted); font-size: 12px; }
+  #presets button.on { outline: 2px solid #5865f2; }
+  .custom-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 13px; color: var(--muted); }
+  .custom-row input[type=number] { font: inherit; width: 70px; color: var(--text); background: var(--bg-3); border: 0;
+                                   border-radius: 4px; padding: 4px 6px; }
+  .custom-row input[type=number]:disabled { opacity: .5; }
+  .custom-row label { display: flex; gap: 4px; align-items: center; white-space: nowrap; }
+  .custom-row button { margin-left: auto; font-size: 13px; padding: 4px 10px; }
+  .config-note { margin: 8px 2px 0; font-size: 12px; color: var(--faint); }
   .agent-settings { display: flex; flex: none; gap: 6px; align-items: center; }
   .agent-settings select { font: inherit; font-size: 13px; color: var(--text); background: var(--bg-3); border: 0;
                            border-radius: 4px; padding: 4px 6px; max-width: 170px; }
@@ -205,6 +222,26 @@
     <div class="agent-settings hidden" id="agent-settings">
       <select id="model-pick" aria-label="Model" title="Model (applies from the next turn)"></select>
       <select id="effort-pick" aria-label="Reasoning effort" title="Reasoning effort (applies from the next turn)"></select>
+      <select id="perm-pick" aria-label="Permissions" title="Permissions: when the agent asks you before acting"></select>
+    </div>
+    <div class="turns" id="turns">
+      <button type="button" class="ghost" id="config-btn" aria-expanded="false" aria-controls="config-menu"
+              title="How many AI turns may follow each of your messages">Config</button>
+      <div id="config-menu" role="dialog" aria-label="Room config" hidden>
+        <div class="config-title">AI turns per message</div>
+        <div id="presets" role="radiogroup" aria-label="Conversation size">
+          <button type="button" role="radio" data-turns="4"><b>Small talk</b><span>up to 4 turns</span></button>
+          <button type="button" role="radio" data-turns="15"><b>Discussion</b><span>up to 15 turns</span></button>
+          <button type="button" role="radio" data-turns="50"><b>Meeting</b><span>up to 50 turns</span></button>
+          <button type="button" role="radio" data-turns="custom"><b>Custom</b><span>2 to unlimited</span></button>
+        </div>
+        <div class="custom-row" id="custom-row" hidden>
+          <input type="number" id="custom-turns" min="2" max="10000" step="1" aria-label="Custom AI turns">
+          <label><input type="checkbox" id="unlimited"> Unlimited</label>
+          <button type="button" id="custom-apply">Apply</button>
+        </div>
+        <p class="config-note">Messages agents send with their room tool don't count. Applies right away.</p>
+      </div>
     </div>
     <div class="modes" id="modes" role="group" aria-label="Reply mode">
       <button type="button" data-mode="moderated" aria-pressed="false">Moderated</button>
@@ -446,6 +483,8 @@ function renderHeader() {
     ? `Inbox · its main interface, like the CLI${who.branch ? " · " + who.branch : ""}`
     : "You, Claude and Codex (coding agents) and Qwen";
   $("#modes").classList.toggle("hidden", !!view);
+  $("#turns").classList.toggle("hidden", !!view);
+  if (view) closeConfig();
   ["#agent-settings", "#attach", "#skill-btn"].forEach(s => $(s).classList.toggle("hidden", !view));
   $("#stop").title = view ? `Stop ${who.name}'s current task` : "Stop the AIs replying";
   input.placeholder = view ? `Message ${who.name}` : "Message #team-room";
@@ -477,6 +516,33 @@ function renderLog() {
   const activeMembers = Array.from(activeIds, memberById);
   renderMessages(activeMembers);
   renderTyping(activeMembers);
+}
+
+const PRESETS = { 4: "Small talk", 15: "Discussion", 50: "Meeting" };
+let maxTurns = 4;
+
+function renderMaxTurns(count) {
+  maxTurns = count;
+  const preset = count !== null && PRESETS[count];
+  $("#config-btn").textContent = `Config: ${preset || (count === null ? "Unlimited" : count + " turns")}`;
+  document.querySelectorAll("#presets button").forEach(button => {
+    const on = button.dataset.turns === "custom" ? !preset : Number(button.dataset.turns) === count;
+    button.classList.toggle("on", on);
+    button.setAttribute("aria-checked", String(on));
+  });
+  if (!preset && $("#custom-row").hidden) showCustom();
+}
+
+function showCustom() {
+  $("#custom-row").hidden = false;
+  $("#unlimited").checked = maxTurns === null;
+  $("#custom-turns").value = maxTurns === null ? "" : Math.max(2, maxTurns);
+  $("#custom-turns").disabled = maxTurns === null;
+}
+
+function closeConfig() {
+  $("#config-menu").hidden = true;
+  $("#config-btn").setAttribute("aria-expanded", "false");
 }
 
 function renderMode(mode) {
@@ -531,6 +597,9 @@ function apply(event) {
     case "mode":
       renderMode(event.mode);
       break;
+    case "max_turns":
+      renderMaxTurns(event.max_turns);
+      break;
     case "agent_options":
       if (event.id === view) loadOptions();
       break;
@@ -575,7 +644,21 @@ function renderSettings() {
   const liveEffort = current.effort && !settings.effort && current.effort !== "default" ? ` (${current.effort})` : "";
   $("#effort-pick").innerHTML = opt("", `Default effort${liveEffort}`, !settings.effort)
     + levels.map(e => opt(e, `${e} effort`, settings.effort === e)).join("");
+  const perms = options.permissions || [];
+  const livePerm = !settings.permission && current.permission
+    ? ` (${(perms.find(p => p.id === current.permission) || { name: current.permission }).name})` : "";
+  $("#perm-pick").innerHTML = opt("", `Your CLI permissions${livePerm}`, !settings.permission)
+    + perms.map(p => opt(p.id, `${p.name}`, settings.permission === p.id)).join("");
+  [...$("#perm-pick").options].forEach(o => {
+    const p = perms.find(x => x.id === o.value);
+    o.title = p ? p.description : "Whatever your own CLI settings say, like in a terminal";
+  });
+  const picked = perms.find(p => p.id === settings.permission);
+  $("#perm-pick").title = picked ? `Permissions: ${picked.name}. ${picked.description}` : "Permissions: your CLI settings";
 }
+
+// Modes where the agent acts without asking anyone: confirm before switching.
+const RISKY = new Set(["bypassPermissions", "full-access"]);
 
 async function saveSettings() {
   let model = $("#model-pick").value;
@@ -583,11 +666,19 @@ async function saveSettings() {
     model = (prompt("Model name or alias (as the CLI's --model takes it):", options?.settings.model || "") || "").trim();
     if (!model) { renderSettings(); return; }
   }
-  await runAction("/api/agents/settings", { id: view, model: model || null, effort: $("#effort-pick").value || null });
+  const permission = $("#perm-pick").value || null;
+  if (permission && RISKY.has(permission) && permission !== options?.settings.permission
+      && !confirm(`${memberById(view).name} will run anything without asking, including commands outside its worktree. Continue?`)) {
+    renderSettings();
+    return;
+  }
+  await runAction("/api/agents/settings", { id: view, model: model || null,
+                                            effort: $("#effort-pick").value || null, permission });
   loadOptions();
 }
 $("#model-pick").onchange = saveSettings;
 $("#effort-pick").onchange = saveSettings;
+$("#perm-pick").onchange = saveSettings;
 
 function renderTray() {
   const tray = $("#tray");
@@ -698,6 +789,7 @@ $("#skill-list").onclick = (event) => {
 };
 document.addEventListener("click", (event) => {
   if (!$("#skill-menu").hidden && !event.target.closest("#skill-menu, #skill-btn")) closeSkills();
+  if (!$("#config-menu").hidden && !event.target.closest("#turns")) closeConfig();
 });
 
 async function start(first = true) {
@@ -707,6 +799,7 @@ async function start(first = true) {
     const state = await response.json();
     ({ messages, members, typing } = state);
     renderMode(state.mode);
+    renderMaxTurns(state.max_turns);
     renderMembers();
     if (first) openView((location.hash.match(/^#dm\/([\w-]+)$/) || [])[1]);
     else { renderChannels(); renderHeader(); renderLog(); }
@@ -795,6 +888,34 @@ $("#channels").onclick = (event) => {
   const button = event.target.closest("[data-view]");
   if (button) openView(button.dataset.view || null);
 };
+$("#config-btn").onclick = () => {
+  const menu = $("#config-menu");
+  menu.hidden = !menu.hidden;
+  $("#config-btn").setAttribute("aria-expanded", String(!menu.hidden));
+  if (!menu.hidden) { $("#custom-row").hidden = !!PRESETS[maxTurns]; if (!PRESETS[maxTurns]) showCustom(); }
+};
+$("#presets").onclick = (event) => {
+  const button = event.target.closest("[data-turns]");
+  if (!button) return;
+  if (button.dataset.turns === "custom") { showCustom(); $("#custom-turns").focus(); return; }
+  $("#custom-row").hidden = true;
+  runAction("/api/max-turns", { max_turns: Number(button.dataset.turns) }).then(ok => ok && closeConfig());
+};
+$("#unlimited").onchange = (event) => {
+  $("#custom-turns").disabled = event.target.checked;
+  if (!event.target.checked && !$("#custom-turns").value) $("#custom-turns").value = 10;
+};
+function applyCustom() {
+  let count = null;
+  if (!$("#unlimited").checked) {
+    count = Math.round(Number($("#custom-turns").value));
+    if (!(count >= 2 && count <= 10000)) { setFeedback("Custom turns must be between 2 and 10000, or Unlimited."); return; }
+  }
+  runAction("/api/max-turns", { max_turns: count }).then(ok => ok && closeConfig());
+}
+$("#custom-apply").onclick = applyCustom;
+$("#custom-turns").onkeydown = (event) => { if (event.key === "Enter") applyCustom(); };
+$("#config-menu").onkeydown = (event) => { if (event.key === "Escape") { closeConfig(); $("#config-btn").focus(); } };
 $("#modes").onclick = (event) => {
   const button = event.target.closest("[data-mode]");
   if (button) runAction("/api/mode", { mode: button.dataset.mode });

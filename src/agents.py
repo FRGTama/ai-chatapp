@@ -5,8 +5,9 @@ The room (groupchat.py) only talks to agents through AgentRuntime:
                              start the agent if needed, then queue a message; each turn
                              handles one message, so every reply belongs to one channel
                              ("room" or "dm" for the user's direct inbox)
-  configure(agent, model, effort)  pick the model and reasoning effort (None = CLI default);
-                             a running session switches from its next turn
+  configure(agent, model, effort, permission)
+                             pick the model, reasoning effort and permission mode (None = the
+                             user's CLI setting); a running session switches from its next turn
   answer(agent, id, choice)  answer a permission prompt the session raised ("approval" event)
   choices(agent)             current settings plus the models, efforts and skills to pick from
   workspace(agent)           the agent's worktree (created if needed), for attachments
@@ -32,7 +33,8 @@ import sys
 import threading
 import time
 
-from agent_sessions import CLAUDE_EFFORTS, CLAUDE_MODELS, CODEX_EFFORTS, ClaudeSession, CodexSession
+from agent_sessions import (CLAUDE_EFFORTS, CLAUDE_MODELS, CLAUDE_PERMISSIONS, CODEX_EFFORTS,
+                            CODEX_PERMISSIONS, ClaudeSession, CodexSession)
 
 BRIDGE = Path(__file__).with_name("room_mcp.py").resolve()
 KEYS = ["ROOM_CALLBACK", "ROOM_TOKEN"]
@@ -41,12 +43,15 @@ ATTACHMENTS = ".attachments"  # inside each worktree, excluded from git
 # What the inbox offers before a session has reported its own lists.
 FALLBACK = {"claude": {"models": CLAUDE_MODELS, "efforts": CLAUDE_EFFORTS, "skills": []},
             "codex": {"models": [], "efforts": CODEX_EFFORTS, "skills": []}}
+PERMISSIONS = {"claude": CLAUDE_PERMISSIONS, "codex": CODEX_PERMISSIONS}
 
 
 # Launchers start each CLI the way the user would in a terminal: their own settings, tools, MCP
 # servers, permission rules and saved sessions. They add only what the room needs to drive it:
 # the streaming protocol, the room's MCP server, permission prompts routed to the inbox, and the
-# model/effort picked there. New agent kinds should follow the same rule.
+# model/effort picked there. New agent kinds should follow the same rule. A permission mode is
+# applied only when the user picks one in the inbox (the session's set_permission, right after
+# it starts); until then the user's own CLI setting decides.
 
 def claude_launcher(exe, run_dir, agent, settings):
     conf = run_dir / f"{agent}-mcp.json"
@@ -65,6 +70,8 @@ def claude_launcher(exe, run_dir, agent, settings):
         command += ["--model", settings["model"]]
     if settings.get("effort"):
         command += ["--effort", settings["effort"]]
+    if settings.get("permission") == "bypassPermissions":
+        command += ["--allow-dangerously-skip-permissions"]  # lets set_permission switch to it
     return ClaudeSession, command
 
 
@@ -92,7 +99,7 @@ def new_stats(started=None):
             "turns": 0, "steps": 0, "errors": 0, "work_secs": 0.0, "last_turn_secs": None,
             "busy_since": None, "last_active": None,
             "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0, "context": None, "window": None,
-            "limits": None}
+            "limits": None, "permission": None}
 
 
 class AgentRuntime:
@@ -115,7 +122,7 @@ class AgentRuntime:
                               "token": None, "path": self.home / agent,
                               "queue": [], "turn": None, "stats": new_stats(), "sessions": 0,
                               "branch": f"feat/agent-{agent}",
-                              "settings": {"model": None, "effort": None},
+                              "settings": {"model": None, "effort": None, "permission": None},
                               "catalog": dict(FALLBACK[kind])}
         try:  # the lists the last session reported, so the inbox has them before one starts
             saved = json.loads(self._catalog_file(agent).read_text(encoding="utf-8"))
@@ -126,14 +133,21 @@ class AgentRuntime:
     def _catalog_file(self, agent):
         return self.home / ".run" / f"{agent}-catalog.json"
 
-    def configure(self, agent, model=None, effort=None):
+    def configure(self, agent, model=None, effort=None, permission=None):
         with self.lock:
             a = self.agents[agent]
-            a["settings"] = {"model": model or None, "effort": effort or None}
+            old = a["settings"]
+            new = {"model": model or None, "effort": effort or None, "permission": permission or None}
+            if new["permission"] and new["permission"] not in {p["id"] for p in PERMISSIONS[a["kind"]]}:
+                raise ValueError("unknown permission mode")
+            a["settings"] = new
             session = a["session"]
         if session:
             try:
-                session.configure(model or None, effort or None)
+                if (old["model"], old["effort"]) != (new["model"], new["effort"]):
+                    session.configure(new["model"], new["effort"])
+                if old["permission"] != new["permission"]:
+                    session.set_permission(new["permission"])
             except OSError:
                 pass  # it's closing; the next session starts with these settings
 
@@ -152,8 +166,8 @@ class AgentRuntime:
             a = self.agents[agent]
             st = a["stats"]
             return {"settings": dict(a["settings"]), "running": a["session"] is not None,
-                    "current": {"model": st["model"], "effort": st["effort"]},
-                    "kind": a["kind"], **a["catalog"]}
+                    "current": {"model": st["model"], "effort": st["effort"], "permission": st["permission"]},
+                    "kind": a["kind"], "permissions": PERMISSIONS[a["kind"]], **a["catalog"]}
 
     def workspace(self, agent):
         """The agent's worktree, plus its attachments folder (kept out of git for every worktree)."""
@@ -272,6 +286,8 @@ class AgentRuntime:
         a.update(session=session, token=token, status="starting", stats=new_stats(time.time()))
         a["sessions"] += 1
         session.start()
+        if a["settings"].get("permission"):
+            session.set_permission(a["settings"]["permission"])
 
     def _event(self, agent, session, kind, text):
         with self.lock:

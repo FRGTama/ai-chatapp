@@ -47,6 +47,7 @@ STATIC = HERE / "static"
 LOG = DATA / "groupchat.jsonl"
 AGENT_HOME = DATA / "agents"  # one worktree per coding agent, plus .run/ for logs
 AGENT_SETTINGS = DATA / "agent_settings.json"  # model/effort picked in each inbox
+ROOM_SETTINGS = DATA / "room_settings.json"  # room settings changed from the page (override config)
 MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES = 8, 20 * 1024 * 1024
 WORKDIR = Path(tempfile.gettempdir()) / "groupchat-agents"  # empty folder for CLI status checks
 
@@ -89,6 +90,11 @@ def load_config():
 
 
 CFG = load_config()
+try:  # settings changed live from the page win over config.json
+    CFG.update({k: v for k, v in json.loads(ROOM_SETTINGS.read_text(encoding="utf-8")).items()
+                if k in ("max_ai_replies_per_message",)})
+except (OSError, ValueError):
+    pass
 MEMBERS = {m["id"]: {**m, "enabled": m.get("enabled", True), "status": "checking"} for m in CFG["members"]}
 # Router chain from config (see routers.py); each falls back to the next, ending on "rules".
 ROUTER = build_router({"ollama_url": CFG["ollama_url"], "ollama_model": CFG["ollama_model"],
@@ -545,7 +551,10 @@ def load_agent_settings():
     for mid, m in MEMBERS.items():
         if is_agent(mid):
             s = {**CFG["agents"].get("settings", {}).get(mid, {}), **saved.get(mid, {})}
-            RUNTIME.configure(mid, s.get("model"), s.get("effort"))
+            try:
+                RUNTIME.configure(mid, s.get("model"), s.get("effort"), s.get("permission"))
+            except ValueError:  # a permission mode this CLI no longer offers
+                RUNTIME.configure(mid, s.get("model"), s.get("effort"))
 
 
 def send_to_agent(mid, free=False):
@@ -655,7 +664,7 @@ def dispatch(mid, free=False, reply_to=None, budget=True):
     later, on their own); chat members are queued for the worker."""
     if not MEMBERS[mid]["enabled"] or HUB.stop_flag.is_set():
         return
-    if budget:
+    if budget and CFG["max_ai_replies_per_message"] is not None:  # None = unlimited
         if HUB.budget <= 0:
             HUB.notice(f"Reached {CFG['max_ai_replies_per_message']} AI turns for this message. "
                        "Send another message to continue.")
@@ -735,7 +744,7 @@ def resolve_addressees(text):
 
 def handle_user_message(text):
     HUB.stop_flag.clear()
-    HUB.budget = CFG["max_ai_replies_per_message"]
+    HUB.budget = CFG["max_ai_replies_per_message"] or 0
     targets, why = resolve_addressees(text)
     turn = [mid for mid in (targets or []) if MEMBERS[mid]["enabled"]]
     if why in ("named", "thread") and turn:
@@ -824,7 +833,8 @@ class ChatService:
             messages = sorted((m for msgs in channels.values() for m in msgs[-200:]),
                               key=lambda m: m["seq"])
             return {"messages": messages, "members": HUB.members_public(),
-                    "mode": HUB.mode, "typing": sorted(HUB.typing), "cursor": len(HUB.events)}
+                    "mode": HUB.mode, "max_turns": CFG["max_ai_replies_per_message"],
+                    "typing": sorted(HUB.typing), "cursor": len(HUB.events)}
 
     def events_since(self, cursor, timeout=15.0):
         """Block up to `timeout` s for events after `cursor`. Returns (events, new cursor)."""
@@ -893,28 +903,35 @@ class ChatService:
             raise KeyError("unknown agent")
         return RUNTIME.choices(agent)
 
-    def set_agent_settings(self, agent, model=None, effort=None):
-        """Pick the agent's model and reasoning effort (empty = the CLI's default). A running
-        session switches from its next turn; the choice is kept across restarts."""
+    def set_agent_settings(self, agent, model=None, effort=None, permission=None):
+        """Pick the agent's model, reasoning effort and permission mode (empty = the user's own
+        CLI setting). A running session switches from its next turn; kept across restarts."""
         if agent not in MEMBERS or not is_agent(agent):
             raise KeyError("unknown agent")
-        model, effort = (str(v).strip() or None if v else None for v in (model, effort))
+        model, effort, permission = (str(v).strip() or None if v else None
+                                     for v in (model, effort, permission))
+        before = RUNTIME.choices(agent)["settings"]
         if model and not re.fullmatch(r"[\w.\-:\[\]/]{1,80}", model):
             raise ValueError("that doesn't look like a model name")
         if effort and not re.fullmatch(r"[a-z]{1,16}", effort):
             raise ValueError("that doesn't look like an effort level")
-        RUNTIME.configure(agent, model, effort)
+        RUNTIME.configure(agent, model, effort, permission)
         try:
             saved = json.loads(AGENT_SETTINGS.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             saved = {}
-        saved[agent] = {"model": model, "effort": effort}
+        saved[agent] = {"model": model, "effort": effort, "permission": permission}
         DATA.mkdir(exist_ok=True)
         AGENT_SETTINGS.write_text(json.dumps(saved, indent=2), encoding="utf-8")
         name = MEMBERS[agent]["name"]
         when = "from its next turn" if RUNTIME.running(agent) else "when its session starts"
-        HUB.notice(f"{name} will use model {model or 'default'}, effort {effort or 'default'} ({when}).",
-                   f"dm:{agent}")
+        if (before["model"], before["effort"]) != (model, effort):
+            HUB.notice(f"{name} will use model {model or 'default'}, effort {effort or 'default'} ({when}).",
+                       f"dm:{agent}")
+        if before["permission"] != permission:
+            label = next((p["name"] for p in RUNTIME.choices(agent)["permissions"] if p["id"] == permission),
+                         "your CLI setting")
+            HUB.notice(f"{name} permissions: {label} ({when}).", f"dm:{agent}")
         HUB.emit({"type": "agent_options", "id": agent})
         return RUNTIME.choices(agent)
 
@@ -979,6 +996,27 @@ class ChatService:
             raise ValueError("mode must be 'moderated' or 'free'")
         HUB.mode = mode
         HUB.emit({"type": "mode", "mode": mode})
+
+    def set_max_turns(self, count):
+        """Change how many AI turns may follow each human message (None = unlimited).
+        Applies at once, also to the message in progress, and is saved."""
+        if count is not None:
+            count = int(count)
+            if not 1 <= count <= 10000:
+                raise ValueError("the AI turn limit must be between 1 and 10000, or unlimited")
+        old = CFG["max_ai_replies_per_message"]
+        CFG["max_ai_replies_per_message"] = count
+        if count is not None:
+            with HUB.cond:  # the current message gets the difference too
+                HUB.budget = count if old is None else max(0, HUB.budget + count - old)
+        try:
+            saved = json.loads(ROOM_SETTINGS.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = {}
+        saved["max_ai_replies_per_message"] = count
+        DATA.mkdir(exist_ok=True)
+        ROOM_SETTINGS.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+        HUB.emit({"type": "max_turns", "max_turns": count})
 
     def refresh(self):
         threading.Thread(target=refresh_status, daemon=True).start()
