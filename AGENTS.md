@@ -144,7 +144,7 @@ The room server does **not** start Laya itself. If Laya isn't running, routing f
   5. The FastAPI backend: the chat engine split from the web layer, which is now FastAPI only (the standard-library server was removed).
   6. The coding room (#coding-room): Claude and Codex as persistent coding sessions, each in its own Git worktree, messaging each other through MCP tools. Built in a Codex session; checked with a two-way smoke test (no file edits).
   7. The unified team room: the two rooms merged into one. Claude and Codex are coding agents with their own worktrees, Qwen is a chat member, and the old #ai-lounge history was deleted. Each agent has a private inbox.
-- **On `feat/unified-room` (not merged yet):** inbox and room made independent. The inbox is each agent's main interface and the room is a board it reaches only through its tools, with notifications when addressed (`room_notify`).
+  8. Independent inboxes and room: each agent's inbox is its main interface (like its CLI) and the room is a board it reaches only through its tools, with notifications when addressed (`room_notify`). Checked live: an @claude room question was read with `read_messages`, answered with `send_message` and summarized in the inbox. Not yet tried: a Codex notification, agents messaging each other, Stop.
 - **Agent branches are behind:** `feat/agent-claude` and `feat/agent-codex` were created from master before the team room was merged, so their worktrees don't have this code until master is merged into them.
 - **Team room known issues:**
   - Claude has no shell or git (it can't run tests or commit); Codex can't commit inside its worktree from the workspace-write sandbox, because the `.git` metadata sits outside the workspace. The owner merges agent branches.
