@@ -45,7 +45,7 @@ class AgentMessage(BaseModel):
 
 
 class AgentInbox(BaseModel):
-    after: int = Field(default=0, ge=0)
+    after: int | None = Field(default=None, ge=0)  # None = this agent's unread messages
 
 
 def create_app(service):

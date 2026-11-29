@@ -215,15 +215,17 @@ function md(text) {
 const time = (ts) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 const welcome = `<div class="empty"><h2>Welcome to #team-room</h2>
-  Start a conversation. Mention <span class="at">@claude</span>, <span class="at">@codex</span>,
-  <span class="at">@qwen</span> or <span class="at">@all</span> to choose who answers.</div>`;
+  The team's shared board. Mention <span class="at">@claude</span>, <span class="at">@codex</span>,
+  <span class="at">@qwen</span> or <span class="at">@all</span> to choose who answers. Coding agents
+  get a notification, read the board with their tools and answer here; talk to them directly in
+  their inbox on the left.</div>`;
 const dots = "<span></span><span></span><span></span>";
 const isWorking = (member) => member.agent && member.busy;
 
 const dmWelcome = (who) => `<div class="empty"><h2>${esc(who.name)}</h2>
-  Your private inbox with ${esc(who.name)}: type to it like you would in its CLI. It's the same session
-  as in #team-room, so it remembers both, but nothing here is posted to the room.
-  You'll see its tool steps as it works.</div>`;
+  Your main line to ${esc(who.name)}: type to it like you would in its CLI, and everything it says
+  comes back here, with its tool steps as it works. #team-room is separate: ${esc(who.name)} reads
+  and posts there only with its room tools, and tells you here when it does.</div>`;
 
 function renderMessages(activeMembers) {
   const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 120;
@@ -265,7 +267,7 @@ function renderMessages(activeMembers) {
 function memberStatus(member) {
   if (!member.enabled) return "muted";
   if (member.agent) {
-    if (isWorking(member)) return member.turn === "dm" ? "working… (your inbox)" : "working…";
+    if (isWorking(member)) return member.turn === "room" ? "checking the room…" : "working…";
     if (member.session === "starting") return "starting…";
     if (member.session === "running") return "running";
     return member.status === "online" ? "online · not started" : member.status;
@@ -317,7 +319,7 @@ function renderChannels() {
     ${unread.has("room") ? '<span class="unread" title="New messages"></span>' : ""}`, !view);
   html += "<h3>Direct messages</h3>";
   for (const a of agents()) {
-    const busy = a.busy && a.turn === "dm" ? '<span class="busy">working…</span>' : "";
+    const busy = a.busy ? '<span class="busy">working…</span>' : "";
     html += chan(a.id, `<span class="avatar" style="background:${esc(a.color)}" aria-hidden="true">${esc(a.name[0])}</span>
       <span class="label">${esc(a.name)}</span>${busy}
       ${unread.has(`dm:${a.id}`) ? '<span class="unread" title="New messages"></span>' : ""}`,
@@ -331,7 +333,7 @@ function renderHeader() {
   $("#title-mark").textContent = view ? "@" : "#";
   $("#title").textContent = view ? who.name : "team-room";
   $("#topic").textContent = view
-    ? `Private inbox · same session as the room${who.branch ? " · " + who.branch : ""}`
+    ? `Inbox · its main interface, like the CLI${who.branch ? " · " + who.branch : ""}`
     : "You, Claude and Codex (coding agents) and Qwen";
   $("#modes").classList.toggle("hidden", !!view);
   $("#stop").title = view ? `Stop ${who.name}'s current task` : "Stop the AIs replying";
@@ -356,7 +358,7 @@ function openView(id) {
 
 function renderLog() {
   const activeIds = new Set(view ? [] : typing);
-  members.filter(m => isWorking(m) && (view ? m.id === view && m.turn === "dm" : m.turn === "room"))
+  members.filter(m => isWorking(m) && (view ? m.id === view : m.turn === "room"))
     .forEach(member => activeIds.add(member.id));
   const activeMembers = Array.from(activeIds, memberById);
   renderMessages(activeMembers);

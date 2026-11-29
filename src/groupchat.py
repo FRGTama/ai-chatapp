@@ -5,11 +5,11 @@ Members join through official tools signed in with your own accounts:
   Codex  -> OpenAI Codex CLI (app-server), a long-running coding session in its own worktree
   Qwen   -> Ollama, a chat-only member
 
-Like developers on a team, each coding agent works in its own environment and comes to the room
-to ask, answer and discuss. Agents start on the first message addressed to them and keep their
-context until their session ends. They use the room tools (room_mcp.py) to message a teammate.
-Each agent also has a private inbox with the user (channel "dm:<id>"), like using its CLI
-directly: the same session, so it remembers both, with its tool steps shown as they happen.
+Like developers on a team, each coding agent works in its own environment. Its private inbox with
+the user (channel "dm:<id>") is its main interface, like typing into its CLI: everything it says
+goes there. The room is separate: a shared board the agent reads and writes only with its room
+tools (room_mcp.py). When the room addresses an agent it gets a short notification (see
+groupchat.agents.room_notify) and decides itself whether to read and answer there.
 
 Turn-taking: @mention someone to make them answer, @all for everyone. Plain names, follow-ups
 and the swappable router (routers.py) decide who you're talking to; with nobody addressed, the
@@ -335,23 +335,25 @@ def agent_brief(m):
     """Sent once at the start of each agent session."""
     info = RUNTIME.info(m["id"])
     return (
-        f"You are {m['name']}, a coding agent on a small team that shares one chat room. The "
-        f"members are the human user (the lead, shown as '{HUMAN_LABEL}') and: {roster(m)}.\n"
+        f"You are {m['name']}, a coding agent on a small team. The human user is the lead; your "
+        f"teammates are: {roster(m)}.\n"
         f"Your setup: {CAPABILITIES[m['kind']]} Your worktree is {info['worktree'] or 'your current folder'} "
         f"on branch {info['branch'] or 'feat/agent-' + m['id']}. The other coding agents have their "
         "own worktrees; work only in yours and follow the repository's AGENTS.md rules. Leave your "
         "changes in your worktree for the human to review; don't push, and don't touch other branches.\n\n"
-        "How the room works:\n"
-        "- Room messages reach you as [Room] blocks. Each <message from=\"...\"> shows its TRUE sender.\n"
-        "- The user may also message you privately; those arrive as [Direct] blocks, and your replies "
-        "to them stay private. Treat them like the user typing into your CLI.\n"
-        "- Your normal replies are posted to the room for everyone. Keep them chat-sized: progress, "
-        "results, questions and summaries, not full logs.\n"
-        "- To talk to one teammate, use the room tool send_message (to: claude, codex, qwen, user or "
-        "all). Use read_messages to catch up on room history.\n"
-        "- Like a developer: when you run into someone else's code, a shared interface or an unclear "
-        "requirement, ask in the room instead of guessing.\n"
-        "- If a message needs nothing from you, reply with exactly: PASS"
+        "Two separate places:\n"
+        "- THIS SESSION is your private line with the user, like their CLI. Everything you write here "
+        "goes only to the user. Messages typed by the user arrive here as plain text.\n"
+        "- The TEAM ROOM (#team-room) is a separate shared board for the whole team. It is NOT part of "
+        "this conversation: treat it like a database you query and write to with your room tools. "
+        "read_messages returns room messages you haven't read yet (or from a given seq); each has its "
+        "true sender. send_message posts one message there, addressed to claude, codex, qwen, user "
+        "or all. Nothing you write in this session reaches the room unless you send it with send_message.\n"
+        "- Like a developer: when you run into a teammate's code, a shared interface or an unclear "
+        "requirement, ask in the room instead of guessing, and check the room for answers later.\n"
+        "- When the room addresses you, you get a [Room notification] here. Read the room, answer "
+        "there with send_message if it needs you, then tell the user here in one short line what "
+        "you did, or reply exactly PASS if there's nothing worth telling them."
     )
 
 
@@ -391,88 +393,93 @@ def is_pass(text):
 
 # ------------------------------------------------------------ coding agents
 
-LAST_SEEN = {}  # agent id -> seq of the last room message it was given
-
-
-LAST_TEXT = {}  # agent id -> its last text in a direct turn (Claude repeats it as the result)
+LAST_SEEN = {}  # agent id -> seq of the last room message it has read (its read_messages cursor)
+LAST_TEXT = {}  # agent id -> its last text this turn (Claude repeats it as the result)
+PENDING = {}  # agent id -> room notifications held for its next turn (room_notify "next_turn")
 
 
 def on_agent_event(agent, kind, text, channel=None):
+    """Everything an agent says goes to its inbox; it posts to the room only with its tools."""
     m = MEMBERS[agent]
-    dm = f"dm:{agent}" if channel == "dm" else None
-    where = {"channel": dm} if dm else {}
+    inbox = {"channel": f"dm:{agent}"}
     if kind == "state":
         info = RUNTIME.info(agent)
         HUB.set_typing(agent, info["busy"] and info["turn"] == "room")
         HUB.emit_status()
     elif kind == "text":
-        if dm:  # in the room only the final reply is posted; in the inbox show it as it comes
-            LAST_TEXT[agent] = text.strip()
-            HUB.post(agent, clean_reply(m, text)[:12000], **where)
+        LAST_TEXT[agent] = text.strip()
+        if not is_pass(clean_reply(m, text)):
+            HUB.post(agent, clean_reply(m, text)[:12000], **inbox)
     elif kind == "step":
-        if dm:
-            HUB.post(agent, text[:400], "step", **where)
+        HUB.post(agent, text[:400], "step", **inbox)
     elif kind in ("message", "result"):
-        if kind == "result" and dm and LAST_TEXT.pop(agent, None) == (text or "").strip():
+        if kind == "result" and LAST_TEXT.pop(agent, None) == (text or "").strip():
             return  # already shown as its last text
         reply = clean_reply(m, text)
-        if is_pass(reply) or (not dm and HUB.stop_flag.is_set()):
+        if is_pass(reply) or (channel == "room" and HUB.stop_flag.is_set()):
             return
-        HUB.post(agent, reply[:12000], **where)
-        if not dm:
-            followups(agent, reply)
+        HUB.post(agent, reply[:12000], **inbox)
     elif kind == "error":
-        HUB.notice(f"{m['name']}: {text[:800]}", dm)
+        HUB.notice(f"{m['name']}: {text[:800]}", inbox["channel"])
     elif kind == "exit":
         HUB.notice(f"{m['name']}'s session ended ({text[:300]}). Its log is in "
-                   f"src/data/agents/.run/{agent}.log.", dm)
+                   f"src/data/agents/.run/{agent}.log.", inbox["channel"])
+
+
+def agent_ready(m, channel):
+    """Re-check a stale status before starting an agent; False (with a notice) if it can't run."""
+    if m["status"] != "online":
+        m["status"] = check_member(m)
+        HUB.emit_status()
+    if m["status"] == "online":
+        return True
+    HUB.notice(f"{m['name']} is {m['status']}, skipping.", channel)
+    return False
+
+
+def deliver(mid, text, channel):
+    m = MEMBERS[mid]
+    parts = [] if RUNTIME.running(mid) else [agent_brief(m)]
+    parts.append(text)
+    try:
+        RUNTIME.deliver(mid, "\n\n".join(parts), channel)
+    except ValueError as e:
+        HUB.notice(f"Couldn't reach {m['name']}: {e}", f"dm:{mid}")
 
 
 def send_direct(mid, text):
-    """The user's private message to one agent, delivered like typing into its CLI."""
+    """The user's message in an agent's inbox, delivered like typing into its CLI."""
     m = MEMBERS[mid]
-    channel = f"dm:{mid}"
-    if m["status"] != "online":
-        m["status"] = check_member(m)
-        HUB.emit_status()
-    if m["status"] != "online":
-        HUB.notice(f"{m['name']} is {m['status']}.", channel)
+    if not agent_ready(m, f"dm:{mid}"):
         return
-    parts = [] if RUNTIME.running(mid) else [agent_brief(m)]
-    parts.append("[Direct] A private message from the user. Only the user sees your reply; nothing "
-                 "here is posted to the room.\n\n" + text)
-    try:
-        RUNTIME.deliver(mid, "\n\n".join(parts), "dm")
-    except ValueError as e:
-        HUB.notice(f"Couldn't reach {m['name']}: {e}", channel)
+    held = PENDING.pop(mid, [])
+    deliver(mid, "\n".join(held + [text]) if held else text, "dm")
 
 
 def send_to_agent(mid, free=False):
-    """Hand an agent everything new in the room since it last heard, ending on the latest."""
+    """Notify an agent that the room addressed it. The room itself never enters its session:
+    the agent reads and answers it with its room tools."""
     m = MEMBERS[mid]
-    if m["status"] != "online":  # status may be stale (e.g. just signed in)
-        m["status"] = check_member(m)
-        HUB.emit_status()
-    if m["status"] != "online":
-        HUB.notice(f"{m['name']} is {m['status']}, skipping.")
+    latest = next((x for x in reversed(HUB.messages) if in_room(x) and x["author"] != mid), None)
+    if not latest or not agent_ready(m, None):
         return
-    seen = LAST_SEEN.get(mid, 0)
-    new = [x for x in HUB.messages if in_room(x) and x["seq"] > seen and x["author"] != mid]
-    if not new:
+    unread = sum(1 for x in HUB.messages if in_room(x) and x["seq"] > LAST_SEEN.get(mid, 0)
+                 and x["author"] != mid)
+    note = (f"[Room notification] {sender_label(latest['author'])} "
+            f"{'asked the whole room' if free else 'addressed you'} in #team-room (message "
+            f"n={latest['seq']}; {unread} unread). Read it with read_messages and answer there with "
+            "send_message if it needs you" + (" (open question: answer only if you have something "
+                                             "to add)" if free else "") + ".")
+    mode = CFG["agents"].get("room_notify", "wake")
+    if mode == "off":
         return
-    *context, latest = new
-    parts = [] if RUNTIME.running(mid) else [agent_brief(m)]
-    if context:
-        parts.append("[Room] Messages since you last heard from the room:\n" + wrap(context[-10:], m, 1500))
-    parts.append("[Room] New message:\n" + wrap([latest], m, 12000))
-    if free:
-        parts.append("(Open question to the whole room: reply only if you have something to add, "
-                     "otherwise reply PASS.)")
-    LAST_SEEN[mid] = latest["seq"]
-    try:
-        RUNTIME.deliver(mid, "\n\n".join(parts), "room")
-    except ValueError as e:
-        HUB.notice(f"Couldn't reach {m['name']}: {e}")
+    HUB.notice(f"{display_name(latest['author'])} mentioned {m['name']} in #team-room (n={latest['seq']})"
+               + (", it will see this with your next message" if mode == "next_turn" else ""),
+               f"dm:{mid}")
+    if mode == "next_turn":
+        PENDING.setdefault(mid, []).append(note)
+    else:
+        deliver(mid, note, "room")
 
 
 # ------------------------------------------------------------- turn-taking
@@ -808,13 +815,17 @@ class ChatService:
                 dispatch(mid, reply_to=agent, budget=False)
         return {"seq": msg["seq"]}
 
-    def agent_inbox(self, token, after=0):
+    def agent_inbox(self, token, after=None):
+        """The agent's read_messages: unread room messages by default, or those after `after`."""
         agent = RUNTIME.authenticate(token)
-        msgs = [m for m in HUB.messages if in_room(m) and m["seq"] > int(after)]
+        start = LAST_SEEN.get(agent, 0) if after is None else int(after)
+        msgs = [m for m in HUB.messages if in_room(m) and m["seq"] > start]
         page = msgs[:20]
+        if page:
+            LAST_SEEN[agent] = max(LAST_SEEN.get(agent, 0), page[-1]["seq"])
         return {"messages": [{"seq": m["seq"], "from": sender_label(m["author"], MEMBERS[agent]),
                               "to": m.get("to"), "text": m["text"][:4000]} for m in page],
-                "next_after": page[-1]["seq"] if page else int(after),
+                "next_after": page[-1]["seq"] if page else start,
                 "has_more": len(msgs) > len(page)}
 
 
