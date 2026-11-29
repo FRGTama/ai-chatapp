@@ -311,9 +311,11 @@
   /* ---- Settings button (bottom of the channel list) and drawer ---- */
   nav { display: flex; flex-direction: column; }
   #channels { flex: 1 0 auto; }
-  #settings-btn { display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 12px; padding: 8px 10px;
-                  background: transparent; color: var(--muted); border-radius: 9px; text-align: left; }
-  #settings-btn:hover { background: var(--hover); color: var(--text); }
+  #settings-btn, #add-member-btn { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px;
+                  background: transparent; color: var(--muted); border-radius: 9px; text-align: left; text-decoration: none; }
+  #settings-btn { margin-top: 2px; }
+  #add-member-btn { margin-top: 12px; }
+  #settings-btn:hover, #add-member-btn:hover { background: var(--hover); color: var(--text); }
   #settings-scrim { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.45); }
   #settings { position: fixed; z-index: 41; top: 0; right: 0; bottom: 0; width: min(360px, 100vw); overflow-y: auto;
               background: var(--surface); color: var(--text); border-left: 1px solid var(--border);
@@ -343,12 +345,12 @@
   @media (max-width: 850px) {
     nav { flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 6px; }
     #channels { flex: 1 1 auto; min-width: 0; }
-    #settings-btn { width: auto; margin: 0; padding: 6px 8px; flex: none; }
-    #settings-btn .label { display: none; }
+    #settings-btn, #add-member-btn { width: auto; margin: 0; padding: 6px 8px; flex: none; }
+    #settings-btn .label, #add-member-btn .label { display: none; }
   }
   @media (prefers-reduced-motion: reduce) { #settings { transition: none; } }
   .roster-head { display:flex; align-items:baseline; justify-content:space-between; gap:6px; }
-  .roster-head a, .open-profile { color:var(--accent); font-size:13px; }
+  .open-profile { color:var(--accent); font-size:13px; }
   .open-profile {display:inline-block;margin:8px 0;}
 </style>
 <script>
@@ -363,6 +365,7 @@
 <body>
 <nav aria-label="Channels">
   <div class="workspace"><i aria-hidden="true"></i>Team room</div><h3>Channels</h3><div id="channels"></div>
+  <a id="add-member-btn" href="/members/new" title="Add member"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span class="label">Add member</span></a>
   <button type="button" id="settings-btn" aria-haspopup="dialog" aria-controls="settings" aria-expanded="false" title="Settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span class="label">Settings</span></button>
 </nav>
 <div id="settings-scrim" hidden></div>
@@ -379,8 +382,6 @@
     <span class="topic" id="topic">Shared team conversation</span>
     <span class="spacer"></span>
     <div class="agent-settings hidden" id="agent-settings">
-      <select id="model-pick" aria-label="Model" title="Model (applies from the next turn)"></select>
-      <select id="effort-pick" aria-label="Reasoning effort" title="Reasoning effort (applies from the next turn)"></select>
       <select id="perm-pick" aria-label="Permissions" title="Permissions: when the agent asks you before acting"></select>
     </div>
     <div class="turns" id="turns">
@@ -429,7 +430,7 @@
   </footer>
 </main>
 <aside>
-  <div class="roster-head"><h3>Members</h3><a href="/members/new">+ Add member</a></div>
+  <div class="roster-head"><h3>Members</h3></div>
   <div id="members"></div>
   <div class="tools">
     <button type="button" id="refresh" class="ghost">Recheck status</button>
@@ -774,7 +775,7 @@ function apply(event) {
   }
 }
 
-// ---------------------------------------------------------------- inbox: model, effort, files, skills
+// ---------------------------------------------------------------- inbox: files, skills
 let options = null, pending = [], pendingSkill = null, optionsSeq = 0;
 const MAX_FILES = 8, MAX_BYTES = 20 * 1048576;
 
@@ -793,32 +794,8 @@ async function loadOptions() {
 
 function renderSettings() {
   if (!options) return;
-  const { settings, current, models, efforts } = options;
+  const { settings, current } = options;
   const opt = (value, label, on) => `<option value="${esc(value)}"${on ? " selected" : ""}>${esc(label)}</option>`;
-  const live = current.model && !settings.model ? ` (${current.model})` : "";
-  let html = opt("", `Default model${live}`, !settings.model);
-  for (const m of models) html += opt(m.id, m.name || m.id, settings.model === m.id);
-  if (settings.model && !models.some(m => m.id === settings.model)) html += opt(settings.model, settings.model, true);
-  html += opt("__other", "Other…", false);
-  $("#model-pick").innerHTML = html;
-  const model = models.find(m => m.id === (settings.model || current.model));
-  const levels = (model && model.efforts && model.efforts.length ? model.efforts : efforts).slice();
-  if (settings.effort && !levels.includes(settings.effort)) levels.push(settings.effort);
-  const liveEffort = current.effort && !settings.effort && current.effort !== "default" ? ` (${current.effort})` : "";
-  $("#effort-pick").innerHTML = opt("", `Default effort${liveEffort}`, !settings.effort)
-    + levels.map(e => opt(e, `${e} effort`, settings.effort === e)).join("");
-  $("#model-pick").disabled = true;
-  $("#model-pick").title = "Model assigned on the member profile";
-  if (options.fixed_model) {
-    $("#model-pick").innerHTML = opt(options.fixed_model, options.fixed_model, true);
-    const allowed = options.member_efforts;
-    $("#effort-pick").innerHTML = allowed.length
-      ? allowed.map(e => opt(e, e + " effort", settings.effort === e)).join("")
-      : opt("", "Provider default", true);
-    $("#effort-pick").disabled = allowed.length < 2;
-  } else {
-    $("#effort-pick").disabled = false;
-  }
   const perms = options.permissions || [];
   const livePerm = !settings.permission && current.permission
     ? ` (${(perms.find(p => p.id === current.permission) || { name: current.permission }).name})` : "";
@@ -836,23 +813,16 @@ function renderSettings() {
 const RISKY = new Set(["bypassPermissions", "full-access"]);
 
 async function saveSettings() {
-  let model = $("#model-pick").value;
-  if (model === "__other") {
-    model = (prompt("Model name or alias (as the CLI's --model takes it):", options?.settings.model || "") || "").trim();
-    if (!model) { renderSettings(); return; }
-  }
   const permission = $("#perm-pick").value || null;
   if (permission && RISKY.has(permission) && permission !== options?.settings.permission
       && !confirm(`${memberById(view).name} will run anything without asking, including commands outside its worktree. Continue?`)) {
     renderSettings();
     return;
   }
-  await runAction("/api/agents/settings", { id: view, model: model || null,
-                                            effort: $("#effort-pick").value || null, permission });
+  await runAction("/api/agents/settings", { id: view, model: options?.settings.model ?? null,
+                                            effort: options?.settings.effort ?? null, permission });
   loadOptions();
 }
-$("#model-pick").onchange = saveSettings;
-$("#effort-pick").onchange = saveSettings;
 $("#perm-pick").onchange = saveSettings;
 
 function renderTray() {

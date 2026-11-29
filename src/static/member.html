@@ -12,6 +12,17 @@ textarea{resize:vertical}input[type=color]{height:44px;width:80px;padding:4px}
 button{border:0;padding:9px 16px;cursor:pointer;color:#172414;background:#b9ed9b;font-weight:600}button:disabled{opacity:.5}
 #avatar{display:grid;place-items:center;width:68px;height:68px;border-radius:20px;font-weight:700;font-size:32px;color:white;text-shadow:0 1px 4px #0008}
 #details,#handleText,small{color:#aebdb2}#status{color:#e9d7af}article{border-top:5px solid var(--member-color,#59856b)}
+.field{display:grid;gap:6px;margin-bottom:18px;color:#c8d3ca;font-size:14px}
+.rs{position:relative;height:30px;margin:2px 0 0}.rs .track{position:absolute;left:9px;right:9px;top:13px;height:4px;border-radius:2px;background:#364139}
+.rs .win{position:absolute;top:0;bottom:0;border-radius:2px;background:#b9ed9b}
+.rs input{position:absolute;left:0;top:0;width:100%;height:30px;margin:0;padding:0;border:0;background:transparent;pointer-events:none;-webkit-appearance:none;appearance:none}
+.rs input:focus{outline:none}
+.rs input::-webkit-slider-runnable-track{background:transparent;border:0;height:30px}.rs input::-moz-range-track{background:transparent;border:0;height:30px}
+.rs input::-webkit-slider-thumb{-webkit-appearance:none;pointer-events:auto;cursor:grab;width:18px;height:18px;margin-top:6px;border-radius:50%;background:#b9ed9b;border:2px solid #111613;box-shadow:0 0 0 1px #b9ed9b}
+.rs input::-moz-range-thumb{pointer-events:auto;cursor:grab;width:14px;height:14px;border-radius:50%;background:#b9ed9b;border:2px solid #111613;box-shadow:0 0 0 1px #b9ed9b}
+.rs input:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 3px #b9ed9b88}.rs input:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px #b9ed9b88}
+.ticks{position:relative;height:20px;margin:0 9px}.ticks span{position:absolute;top:0;transform:translateX(-50%);font-size:12px;color:#aebdb2;opacity:.45;white-space:nowrap}
+.ticks span.on{color:#edf2ed;opacity:1}#readout{color:#edf2ed;font-weight:600}
 @media(max-width:520px){.pair{grid-template-columns:1fr;gap:0}}
 </style></head><body>
 <a href="/">← Team room</a><header><div id="avatar" hidden></div><h1 id="title">Member</h1><div id="handleText"></div></header>
@@ -19,7 +30,11 @@ button{border:0;padding:9px 16px;cursor:pointer;color:#172414;background:#b9ed9b
 <label>Username handle<input name="handle" required maxlength="31" pattern="[a-z][a-z0-9_\-]*" placeholder="code-reviewer"></label></div>
 <div class="pair"><label>Provider<select id="provider"><option value="claude">Claude Code</option><option value="codex">OpenAI Codex</option></select></label>
 <label>Model<select id="model" required></select></label></div>
-<label>Allowed effort range<select id="range"></select><small id="rangeHelp">Choose up to three adjacent levels. This member starts at the first level.</small></label>
+<div class="field" role="group" aria-labelledby="rangeLabel"><span id="rangeLabel">Allowed effort range</span>
+<div class="rs" id="rangeSlider"><div class="track"><div class="win" id="rangeWin"></div></div>
+<input type="range" id="range-lo" min="0" max="0" step="1" value="0" aria-label="Lowest effort"><input type="range" id="range-hi" min="0" max="0" step="1" value="0" aria-label="Highest effort"></div>
+<div class="ticks" id="rangeTicks"></div><div id="readout"></div>
+<small id="rangeHelp">Up to three adjacent levels. This member starts at the lowest one.</small></div>
 <label>Personality<textarea name="personality" rows="5" required maxlength="3000" placeholder="How should this member approach problems and respond?"></textarea></label>
 <button>Create member</button></form>
 <article id="identity" hidden><h2>About</h2><p id="bio"></p><div id="details"></div><h2>Personality</h2><p id="role"></p>
@@ -39,21 +54,35 @@ async function api(path, data) {
   return result;
 }
 function message(err) { byId("status").textContent = err.message; }
+let levels = [], lo = 0, hi = 0;
+const selectedEfforts = () => levels.length ? levels.slice(lo, hi + 1) : [];
+function drawRange() {
+  const n = levels.length, pct = i => n > 1 ? i / (n - 1) * 100 : 50;
+  byId("rangeSlider").hidden = byId("rangeTicks").hidden = !n;
+  for (const [k, v] of [["range-lo", lo], ["range-hi", hi]]) {
+    const el = byId(k); el.max = Math.max(0, n - 1); el.value = v; el.setAttribute("aria-valuetext", levels[v] || "");
+  }
+  const win = byId("rangeWin"); win.style.left = pct(lo) + "%"; win.style.width = (pct(hi) - pct(lo)) + "%";
+  byId("rangeTicks").replaceChildren(...levels.map((name, i) => {
+    const t = document.createElement("span"); t.textContent = name; t.style.left = pct(i) + "%";
+    t.className = i >= lo && i <= hi ? "on" : ""; return t;
+  }));
+  byId("readout").textContent = n ? selectedEfforts().join(" · ") : "Provider default";
+}
 function renderRange() {
   const model = catalog[byId("provider").value].find(m => m.id === byId("model").value);
-  const levels = model?.efforts || [], picker = byId("range");
-  picker.replaceChildren();
-  for (let i = 0; i < levels.length; i++) {
-    for (let n = 1; n <= 3 && i+n <= levels.length; n++) {
-      const slice = levels.slice(i,i+n);
-      picker.add(new Option(slice.join(" · "), JSON.stringify(slice)));
-    }
-  }
-  if (!levels.length) picker.add(new Option("Provider default","[]"));
-  picker.disabled = !levels.length;
+  levels = model?.efforts || [];
+  lo = 0; hi = Math.min(2, levels.length - 1); if (hi < 0) hi = 0;
+  drawRange();
   create.querySelector("button").disabled = !model;
   byId("status").textContent = model ? "" : "Start an existing agent of this provider to load its model catalog.";
 }
+byId("range-lo").oninput = e => {
+  lo = +e.target.value; if (lo > hi) hi = lo; if (hi - lo > 2) hi = lo + 2; drawRange();
+};
+byId("range-hi").oninput = e => {
+  hi = +e.target.value; if (hi < lo) lo = hi; if (hi - lo > 2) lo = hi - 2; drawRange();
+};
 function renderModels() {
   const models = catalog[byId("provider").value];
   byId("model").replaceChildren(...models.map(m => new Option(m.name || m.id,m.id)));
@@ -80,8 +109,8 @@ async function showProfile() {
       create.elements.personality.value=p.role;
       byId("provider").value=p.kind; byId("provider").disabled=true; renderModels();
       if(p.member_model){byId("model").value=p.member_model; renderRange();
-        const selected=JSON.stringify(p.member_efforts || []);
-        if([...byId("range").options].some(o=>o.value===selected)) byId("range").value=selected;
+        const sel=p.member_efforts || [], first=levels.indexOf(sel[0]);
+        if(sel.length && sel.length<=3 && first>=0 && sel.every((e,i)=>levels[first+i]===e)){lo=first;hi=first+sel.length-1;drawRange();}
       }
       create.querySelector("button").textContent="Save member settings"; create.hidden=false; create.elements.name.focus();
     }catch(err){message(err);}
@@ -94,7 +123,7 @@ create.onsubmit=async e=>{
   const button=create.querySelector("button"); button.disabled=true;
   try {
     const result=await api(id==="new" ? "/api/members" : "/api/members/"+encodeURIComponent(id)+"/configuration",{...Object.fromEntries(new FormData(create)),provider:byId("provider").value,
-      model:byId("model").value,efforts:JSON.parse(byId("range").value)});
+      model:byId("model").value,efforts:selectedEfforts()});
     location.assign("/members/"+encodeURIComponent(result.id));
   } catch(err){message(err);button.disabled=false;}
 };
