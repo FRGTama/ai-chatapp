@@ -1,0 +1,34 @@
+{
+  "ollama_url": "http://localhost:11434",
+  "model": "qwen3.5:4b",
+  "think": false,
+  "num_ctx": 8192,
+  "keep_alive": "10m",
+
+  "history_turns": 20,
+
+  "proactive": {
+    "enabled": true,
+    "first_check_after_sec": 20,
+    "check_every_min": 30,
+    "min_gap_between_messages_min": 60,
+    "max_messages_per_day": 6,
+    "quiet_hours": [23, 7]
+  },
+
+  "notes": {
+    "obsidian_vault": "",
+    "recent_days": 7,
+    "max_notes": 5,
+    "max_chars_per_note": 600
+  },
+
+  "groupchat": {
+    "router": {
+      "chain": ["laya", "ollama", "rules"],
+      "laya_url": "http://127.0.0.1:8766",
+      "laya_mode": "choice",
+      "laya_threshold": 0.5
+    }
+  }
+}

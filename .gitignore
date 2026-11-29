@@ -10,6 +10,11 @@ __pycache__/
 models/
 
 # Local secrets (for later phases: API tokens, OAuth files)
+.claude
 .env
 credentials*.json
 token*.json
+
+# Local settings (vault path, Claude Code project config)
+src/config.json
+.claude/

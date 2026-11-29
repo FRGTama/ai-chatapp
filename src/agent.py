@@ -33,7 +33,8 @@ last_user_activity = time.time()
 # --------------------------------------------------------------------- storage
 
 def load_config():
-    with open(HERE / "config.json", encoding="utf-8") as f:
+    path = HERE / "config.json"  # personal, gitignored; the example is the committed template
+    with open(path if path.exists() else HERE / "config.example.json", encoding="utf-8") as f:
         return json.load(f)
 
 
