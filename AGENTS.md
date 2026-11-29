@@ -115,8 +115,14 @@ The chat server does **not** start Laya itself. If Laya isn't running, routing f
   - Odysseus (AGPL-3.0, so borrow ideas, not code): its ideas worth taking are a SQLite sessions/messages schema, compacting old messages, scheduled tasks with run logs, and extracting memories in the background after each reply.
 
 ## Current status
-- **On `master`:** 3 commits (MVP; group chat; free-for-all with typing bubbles and sender tags). Branches `feat/group-chat-web` and `feat/group-chat-free-mode` are fully merged and can be deleted.
-- **On branch `feat/laya-routing`** (not yet merged to `master`): addressee routing plus the capabilities prompt, `routers.py`, the Laya service with the ONNX backend, the exporter, config, README, launch.json, .gitignore, and this file.
+- **On `master`, everything is merged:**
+  1. The proactive assistant MVP.
+  2. The group chat.
+  3. Free-for-all mode, typing bubbles and sender tags.
+  4. Addressee routing, with the swappable routers and the Laya ONNX service.
+
+  There are no other branches.
+- **Not yet verified:** that the 8-bit ONNX Laya answers like the PyTorch version.
 
 ## Future plans (agreed or proposed, roughly in priority order)
 1. **Per-agent usage panel** in the group chat: the relay logs each call per member (requests, response time, errors, tokens where reported). Subscription billing pages don't show per-call usage.
