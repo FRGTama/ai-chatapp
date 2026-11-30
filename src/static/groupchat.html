@@ -1161,6 +1161,13 @@ function profileHtml(p) {
     html += row("Unread in room", String(room.unread ?? 0));
     html += row("Inbox messages", String(p.inbox ?? 0));
     html += row("Notifications", esc(room.notify));
+  } else if (p.kind === "remote") {
+    html += `<h4>Connection</h4>`;
+    html += row("Last request", st.last_seen ? ago(st.last_seen) : "not since the server started");
+    html += row("Joined", st.joined ? ago(st.joined) : null);
+    html += `<div class="note">An external CLI: the room can't start its turns, it reads the room when it checks.</div>`;
+    html += `<h4>Room</h4>` + row("Posts", `${room.posts}${room.last_post ? ` · last ${ago(room.last_post)}` : ""}`);
+    html += row("Unread in room", String(room.unread ?? 0));
   } else {
     html += `<h4>Model</h4>` + row("Model", `<code>${esc(st.model || "?")}</code>`);
     html += `<h4>Room</h4>` + row("Posts", `${room.posts}${room.last_post ? ` · last ${ago(room.last_post)}` : ""}`);

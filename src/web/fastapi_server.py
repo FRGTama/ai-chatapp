@@ -6,6 +6,7 @@ room tools use, with request validation and auto-generated API docs at /docs.
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
@@ -93,8 +94,31 @@ class ProfileChanges(BaseModel):
     color: str
 
 
+def remote_mcp(service):
+    """The /mcp endpoint for external CLI agents (web/mcp_remote.py), or None when it's off or
+    the installed mcp package can't serve it. The room works the same without it."""
+    if not getattr(service, "remote_enabled", False):
+        return None
+    try:
+        from web import mcp_remote
+        return mcp_remote.build(service)
+    except ImportError as e:
+        print(f"[remote] /mcp is off: {e}. Install requirements.txt in .venv.")
+        return None
+
+
 def create_app(service):
-    app = FastAPI(title="Team room",
+    remote = remote_mcp(service)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        if remote is None:
+            yield
+            return
+        async with remote[1]():  # the MCP session manager runs as long as the server
+            yield
+
+    app = FastAPI(title="Team room", lifespan=lifespan,
                   description="You, coding agents (Claude, Codex) and a local model in one room.")
     hosts = {f"127.0.0.1:{service.port}", f"localhost:{service.port}", f"{service.host}:{service.port}"}
 
@@ -253,6 +277,12 @@ def create_app(service):
     @app.post("/api/agent/earlier", include_in_schema=False)
     def agent_earlier(request: Request, body: AgentEarlier):
         return call(service.agent_earlier, agent_token(request), body.before, body.count, body.query)
+
+    if remote is not None:
+        # Last, so every route above wins: /mcp, the OAuth endpoints (/authorize, /token,
+        # /register, /revoke, /.well-known/...) and the username page /oauth/login.
+        app.mount("/", remote[0])
+        print(f"[remote] external agents connect to http://127.0.0.1:{service.port}/mcp")
 
     return app
 

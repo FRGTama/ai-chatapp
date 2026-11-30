@@ -39,6 +39,7 @@ from datetime import datetime
 from pathlib import Path
 
 from agents import ATTACHMENTS, AgentRuntime
+from remote_sessions import RemoteSessions
 from routers import build_router
 
 HERE = Path(__file__).resolve().parent
@@ -66,6 +67,9 @@ DEFAULTS = {
     # Room context beyond the recent window (room_digest.py): "window" = recent messages only;
     # "rolling_digest" = one running summary of the older room messages, for fresh sessions.
     "context": {"backend": "window"},
+    # External CLI agents joining over the room's MCP endpoint /mcp (OAuth, see
+    # web/mcp_remote.py). idle_minutes: after how long without a request a session shows offline.
+    "remote": {"enabled": True, "idle_minutes": 15},
     "members": [
         {"id": "claude", "name": "Claude", "kind": "claude", "color": "#d97757",
          "aliases": ["claude"],
@@ -134,6 +138,16 @@ ROUTER = build_router({"ollama_url": CFG["ollama_url"], "ollama_model": CFG["oll
 
 def is_agent(mid):
     return MEMBERS[mid]["kind"] in AGENT_KINDS
+
+
+def is_remote(mid):
+    """An external CLI agent that joined over /mcp: the room can't start its turns, it reads
+    and posts on its own with the room tools."""
+    return mid in MEMBERS and MEMBERS[mid]["kind"] == "remote"
+
+
+REMOTE = RemoteSessions(DATA / "remote_sessions.json",
+                        idle_secs=60 * float(CFG.get("remote", {}).get("idle_minutes", 15)))
 
 
 # -------------------------------------------------------------------- state
@@ -299,6 +313,8 @@ def run(cmd, stdin=None, timeout=60):
 
 def check_member(m):
     try:
+        if m["kind"] == "remote":
+            return "online" if REMOTE.online(m["id"]) else "offline"
         if m["kind"] == "ollama":
             urllib.request.urlopen(CFG["ollama_url"].rstrip("/") + "/api/version", timeout=5)
             return "online"
@@ -397,6 +413,8 @@ CAPABILITIES = {
     "codex": "You are a long-running OpenAI Codex session, started like the user's own CLI, in "
              "your own Git worktree. You have your usual tools, skills and settings; anything "
              "that needs approval is asked in the user's inbox, as in a terminal.",
+    "remote": "You are an external agent: a CLI the user started on their own and connected to "
+              "the room over MCP. You read and post in the room with its tools.",
     "ollama": f"You run locally through Ollama ({CFG['ollama_url']}) and have no tools: you can "
               "only write messages.",
 }
@@ -674,7 +692,7 @@ def send_to_agent(mid, free=False):
     """Notify an agent that the room addressed it. The room itself never enters its session:
     the agent reads and answers it with its room tools."""
     m = MEMBERS.get(mid)
-    if m is None:
+    if m is None or not is_agent(mid):
         return
     latest = next((x for x in reversed(HUB.messages) if in_room(x) and x["author"] != mid), None)
     if not latest or not agent_ready(m, None):
@@ -720,7 +738,7 @@ def available(mid):
 
 def pick_speaker():
     """Ask the local model who should answer when nobody was mentioned."""
-    candidates = [mid for mid in MEMBERS if available(mid)]
+    candidates = [mid for mid in MEMBERS if available(mid) and not is_remote(mid)]
     if not candidates:
         return None
     if len(candidates) == 1:
@@ -780,6 +798,11 @@ def dispatch(mid, free=False, reply_to=None, budget=True):
     """Give a member its turn: agents get the new room messages in their session (they reply
     later, on their own); chat members are queued for the worker."""
     if mid not in MEMBERS or not MEMBERS[mid]["enabled"] or HUB.stop_flag.is_set():
+        return
+    if is_remote(mid):  # it reads the room itself; nothing to start and no turn spent
+        if budget and not free:
+            HUB.notice(f"{MEMBERS[mid]['name']} is an external agent: it sees this when it next "
+                       "reads the room.")
         return
     if budget and CFG["max_ai_replies_per_message"] is not None:  # None = unlimited
         if HUB.budget <= 0:
@@ -931,15 +954,70 @@ class ChatService:
                 RUNTIME.register(m["id"], m["kind"])
         load_agent_settings()
 
+    remote = REMOTE  # web/mcp_remote.py keeps OAuth clients and tokens here
+    remote_enabled = bool(CFG.get("remote", {}).get("enabled", True))
+
     def start(self):
         WORKDIR.mkdir(exist_ok=True)
         threading.Thread(target=refresh_status, daemon=True).start()
+        threading.Thread(target=self._remote_presence, daemon=True).start()
         threading.Thread(target=worker, daemon=True).start()
         with HUB.cond:
             update_digest(HUB.messages)  # catch up on anything older than the window since last run
 
     def shutdown(self):
         RUNTIME.close_all()
+
+    # External CLI agents (web/mcp_remote.py): one anonymous member per signed-in username.
+
+    def is_remote(self, mid):
+        return is_remote(mid)
+
+    def remote_sign_in(self, username):
+        """The username a human picked on the /mcp sign-in page. A new one joins the roster; one
+        an external session already uses signs in as that session again. Returns the handle."""
+        global MEMBERS
+        name = str(username or "").strip()
+        handle = name.lower()
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,30}", handle):
+            raise ValueError("Use 1 to 31 letters, digits, - or _, starting with a letter.")
+        with member_lock:
+            if is_remote(handle):
+                return handle
+            used = {"user", "you", "all", "everyone", "new", "system"}
+            for member in MEMBERS.values():
+                used.update([member["id"], member["name"].lower(), *member.get("aliases", [])])
+            if handle in used:
+                raise ValueError("That username is already taken by another member.")
+            record = {"id": handle, "kind": "remote", "name": name, "color": "#5b8def", "bio": "",
+                      "role": "an external agent: a CLI connected to the room over MCP.",
+                      "joined": datetime.now().isoformat(timespec="seconds")}
+            save_record(handle, record)
+            MEMBERS = {**MEMBERS, handle: {"enabled": True, "status": "offline", **record}}
+        HUB.notice(f"{name} joined the room as an external agent (@{handle}).")
+        HUB.emit_status()
+        return handle
+
+    def remote_activity(self, mid, stream=0, closed=False):
+        """A request from an external session (see mcp_remote.Presence): keeps its status."""
+        if not is_remote(mid):
+            return
+        REMOTE.touch(mid, stream, closed)
+        self._remote_status(mid)
+
+    def _remote_status(self, mid):
+        m = MEMBERS.get(mid)
+        status = "online" if REMOTE.online(mid) else "offline"
+        if m is not None and m["status"] not in (status, "checking"):
+            m["status"] = status
+            HUB.emit_status()
+
+    def _remote_presence(self):
+        """Sessions that went quiet show offline after groupchat.remote.idle_minutes."""
+        while True:
+            time.sleep(30)
+            for mid in [k for k in MEMBERS if is_remote(k)]:
+                self._remote_status(mid)
 
     def index_html(self):
         return (STATIC / "groupchat.html").read_bytes()
@@ -1095,6 +1173,8 @@ class ChatService:
             expire_approvals(mid)
             if mid in RUNTIME.agents:
                 RUNTIME.unregister(mid)
+        if is_remote(mid):
+            REMOTE.remove_member(mid)  # its tokens stop working; the CLI has to sign in again
         with member_lock:
             if mid in {m["id"] for m in CFG["members"]}:
                 save_record(mid, {"removed": True})
@@ -1126,7 +1206,9 @@ class ChatService:
         return {"id": mid}
 
     def own_profile(self, token, changes=None):
-        mid = RUNTIME.authenticate(token)
+        return self.member_profile(RUNTIME.authenticate(token), changes)
+
+    def member_profile(self, mid, changes=None):
         if changes is not None:
             self.customize_profile(mid, **changes)
         return self.profile(mid)
@@ -1212,6 +1294,12 @@ class ChatService:
             with HUB.cond:
                 card["inbox"] = sum(1 for x in HUB.messages
                                     if x.get("channel") == f"dm:{member_id}" and x["kind"] == "message")
+        elif is_remote(member_id):
+            card["connection"] = "External CLI over MCP (OAuth)"
+            card["billing"] = "its own account"
+            card["stats"] = {"last_seen": REMOTE.last_seen(member_id), "joined": m.get("joined")}
+            card["room"]["unread"] = sum(1 for x in room if x["seq"] > LAST_SEEN.get(member_id, 0)
+                                         and x["author"] != member_id)
         else:
             card["connection"] = f"Ollama at {CFG['ollama_url']}"
             card["billing"] = "local, free"
@@ -1267,10 +1355,19 @@ class ChatService:
     def refresh(self):
         threading.Thread(target=refresh_status, daemon=True).start()
 
-    # Calls from the agents' room tools (room_mcp.py); `token` identifies the session.
+    # Calls from the agents' room tools. Spawned agents (room_mcp.py) pass their session `token`;
+    # external agents (web/mcp_remote.py) call the member_* versions with their member id.
 
     def agent_send(self, token, to, text):
-        agent = RUNTIME.authenticate(token)
+        return self.member_send(RUNTIME.authenticate(token), to, text)
+
+    def agent_read(self, token, include_digest=False):
+        return self.member_read(RUNTIME.authenticate(token), include_digest)
+
+    def agent_earlier(self, token, before, count=10, query=None):
+        return self.member_earlier(RUNTIME.authenticate(token), before, count, query)
+
+    def member_send(self, agent, to, text):
         text = str(text or "").strip()
         if not text or len(text) > 12000:
             raise ValueError("Write a message between 1 and 12,000 characters.")
@@ -1290,15 +1387,15 @@ class ChatService:
         return [{"seq": m["seq"], "from": sender_label(m["author"], MEMBERS[agent]),
                  "to": m.get("to"), "text": m["text"][:4000]} for m in msgs]
 
-    def agent_read(self, token, include_digest=False):
+    def member_read(self, agent, include_digest=False):
         """The agent's read_messages: its latest unread room messages, the way a person catches
         up. Older unread ones are skipped (and counted); read_earlier scrolls back to them.
         Everything up to the newest message counts as read afterwards.
 
         The room digest is opt-in and only in room turns, never in the inbox: a mention about
         something unrelated can be answered from the mention itself, so background is added only
-        when the agent asks for it. The first room read of a session says that one exists."""
-        agent = RUNTIME.authenticate(token)
+        when the agent asks for it. The first room read of a session says that one exists.
+        External agents have no turns, so they can always ask for it."""
         # One section, so a room reset can't land between the snapshot, the cursor update and
         # the digest read.
         with HUB.cond:
@@ -1315,7 +1412,7 @@ class ChatService:
                 out["earlier_before"] = page[0]["seq"]
             if not unread:
                 out["note"] = "Nothing new in the room."
-            room_turn = RUNTIME.info(agent)["turn"] == "room"
+            room_turn = is_remote(agent) or RUNTIME.info(agent)["turn"] == "room"
             if include_digest and not room_turn:
                 out["digest_note"] = "The room digest is only available during a room turn."
             elif room_turn and (include_digest or agent not in DIGEST_SEEN):
@@ -1337,10 +1434,9 @@ class ChatService:
                     DIGEST_SEEN.add(agent)
         return out
 
-    def agent_earlier(self, token, before, count=10, query=None):
+    def member_earlier(self, agent, before, count=10, query=None):
         """The agent's read_earlier: the `count` room messages just before seq `before`, oldest
         first; `query` keeps only those containing it. Doesn't move the read position."""
-        agent = RUNTIME.authenticate(token)
         count = min(max(1, int(count or 10)), 30)
         needle = (query or "").strip().lower()
         with HUB.cond:

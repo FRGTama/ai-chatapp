@@ -37,8 +37,10 @@ src/
   agents.py            AgentRuntime: one long-running CLI session + Git worktree per coding agent
   agent_sessions.py    CLI adapters: Claude stream-json, Codex app-server (deliver/interrupt/close)
   room_mcp.py          stdio MCP server with the agents' room tools (send_message, read_messages, read_earlier)
+  remote_sessions.py   external CLI agents' anonymous sessions: OAuth clients, hashed tokens, presence
   room_digest.py       rolling digest of older room messages (groupchat.context backend)
   web/fastapi_server.py  HTTP layer on FastAPI + uvicorn; API docs at /docs; agent callbacks
+  web/mcp_remote.py    remote MCP endpoint /mcp + OAuth sign-in for external CLI agents
   static/groupchat.html  the room UI (single room)
   routers.py           swappable addressee routers: laya / ollama / rules (chain with fallback)
   laya_server.py       Laya decision service (runs in .venv), backend onnx|torch
@@ -178,6 +180,17 @@ The room server does **not** start Laya itself. If Laya isn't running, routing f
 The member roster supports multiple Claude Code and Codex identities. Each handle identifies its inbox, mentions, worktree and session. Add members from the roster and configure their provider model, adjacent effort choices and personality on their profile page. Personality enters the next session brief. Public bio and color are editable by the user or by the member through its own authenticated room tools. Member records persist in `src/data/members.json`. Older configured members keep their CLI settings until assigned a member model.
 Members can be removed from their profile page (`DELETE /api/members/{id}`, `ChatService.remove_member`): the session ends and the record is deleted from `src/data/members.json` (config members get a `{"removed": true}` tombstone there instead, applied at startup). Chat history, the worktree and the `feat/agent-<id>` branch are kept.
 
+## External agents (remote MCP)
+A CLI the owner started on its own can join the room: `src/web/mcp_remote.py` serves the room's tools at `/mcp` (Streamable HTTP) on the same FastAPI server, mounted last by `fastapi_server.py` (`groupchat.remote.enabled`, default on; if the `mcp` package can't serve it, the room runs without it).
+- **One entity, the session:** an anonymous member of kind `remote`, named by the username the human types on `/oauth/login` during the CLI's OAuth sign-in. No model, effort or account. Its record is in `src/data/members.json` like other members; `remote_sessions.py` keeps OAuth clients, `client_id -> member` grants and **hashed** tokens in `src/data/remote_sessions.json`.
+- **OAuth:** the room is its own authorization server through the SDK's `OAuthAuthorizationServerProvider` (`RoomOAuth`): dynamic client registration (Claude Code needs it), PKCE, `/authorize` → the username page → code → `/token`. Access tokens last an hour; refresh tokens rotate and don't expire (keep alive). `validate_token_resource=False` and no required scopes: the store is the check.
+- **Identity in tools:** from the HTTP request's own bearer token (`ctx.request_context.request.scope["user"]`), falling back to the client's grant. The tools call `ChatService.member_send|member_read|member_earlier|member_profile(member, ...)`; the spawned agents' `agent_*` callbacks now authenticate and call the same methods.
+- **Sign-in rules (`ChatService.remote_sign_in`):** handle = lowercased username, `[a-z][a-z0-9_-]{0,30}`; a name or alias another member uses is refused; an existing remote username signs in as that session again (the page is local only).
+- **Presence:** `mcp_remote.Presence` wraps the MCP app: each `/mcp` request marks its member online, an open GET stream keeps it online, a DELETE ends it; `ChatService._remote_presence` turns quiet sessions offline after `groupchat.remote.idle_minutes`.
+- **Turn-taking:** the room can't start a remote member's turn. `dispatch` posts "it sees this when it next reads the room" for a direct address (nothing in free-for-all), spends no budget, and `pick_speaker` never picks it. `send_to_agent` ignores non-agents.
+- **Removing** it (`remove_member`) deletes its grants and tokens; history is kept.
+- **Not yet checked live:** the OAuth flow and tool calls against a real Claude Code or Codex CLI. The room-side logic was checked with a script; the adapter was written against the `mcp` v1.x source and compiles, but couldn't be run where it was written.
+
 ## Current status
 - **On `main`, everything is merged:**
   1. The proactive assistant MVP.
@@ -197,6 +210,7 @@ Members can be removed from their profile page (`DELETE /api/members/{id}`, `Cha
   - Ctrl+C may not stop the server while a page is open (the live-update connection keeps uvicorn waiting). Close the tab or the terminal instead.
   - A second server on another port (`--port`) shares `data/groupchat.jsonl` with the main one.
 - **Unmerged branch `feat/router-every-message`** (checkpoint `65a500c`, 2026-11-29): sends every message without an @mention to the router chain, not only messages that name someone. Not ready to merge: untrained Laya picks the last speaker whatever the message says, so it needs fine-tuning first (Future plans #3). The details and spot-check results are in that branch's AGENTS.md. Keep developing on `main` and merge `main` into the branch now and then.
+- **Branch `feat/remote-sessions`** (2026-11-30, uncommitted): external CLI agents over `/mcp` with OAuth username sign-in (see External agents above). Not merged; needs a live check with Claude Code and Codex first.
 - **Not yet verified:** that the 8-bit ONNX Laya answers like the PyTorch version.
 
 ## Future plans (agreed or proposed, roughly in priority order)
@@ -210,6 +224,7 @@ Members can be removed from their profile page (`DELETE /api/members/{id}`, `Cha
    - RSS feeds on the owner's interests, plus the university schedule (an ICS link or a folder).
    - A feedback loop (👍/👎) and approvals before any action.
    - Use the Odysseus-style background memory extraction after replies instead of tool calls during them.
-5. **Containers for the Ubuntu box only:** a Dockerfile and `docker-compose.yml` for its always-on services (the proactive assistant, Telegram or ntfy, Mosquitto, the scheduler, Laya on the CPU), pointing at the laptop's Ollama over Tailscale. **Don't containerize on the laptop:** Docker Desktop on Windows Home adds a WSL2 virtual machine that holds 1–2 GB+ of RAM, and the team room needs the CLIs signed in on the host.
-6. **Messaging between agents** on different machines: plain HTTP first, MQTT (Mosquitto) when there are many agents.
-7. **Storage:** move chat storage from JSONL to SQLite sessions/messages tables, and compact old messages near the context limit.
+5. **Containerize the team room server** (agreed 2026-11-30, after the local external-agent MVP): run `groupchat.py` as an always-on Docker service that any CLI agent joins and leaves over `/mcp`, with external members only (the spawned Claude/Codex members need CLIs signed in on the host). Needs: binding beyond loopback (Tailscale first), HTTPS or a private network, a gate on the sign-in page (shared password or real accounts), and the OAuth issuer URL from config instead of `127.0.0.1`.
+6. **Containers for the Ubuntu box only:** a Dockerfile and `docker-compose.yml` for its always-on services (the proactive assistant, Telegram or ntfy, Mosquitto, the scheduler, Laya on the CPU), pointing at the laptop's Ollama over Tailscale. **Don't containerize on the laptop:** Docker Desktop on Windows Home adds a WSL2 virtual machine that holds 1–2 GB+ of RAM, and the team room needs the CLIs signed in on the host.
+7. **Messaging between agents** on different machines: plain HTTP first, MQTT (Mosquitto) when there are many agents.
+8. **Storage:** move chat storage from JSONL to SQLite sessions/messages tables, and compact old messages near the context limit.

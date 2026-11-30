@@ -29,6 +29,10 @@
       "laya_url": "http://127.0.0.1:8766",
       "laya_mode": "choice",
       "laya_threshold": 0.5
+    },
+    "remote": {
+      "enabled": true,
+      "idle_minutes": 15
     }
   }
 }

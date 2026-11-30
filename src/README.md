@@ -46,6 +46,18 @@ Then open http://127.0.0.1:8765. API docs are at http://127.0.0.1:8765/docs. Ins
 - **Profile cards:** hover any member's avatar (member list, sidebar or chat) for a Discord-style card. For coding agents it shows the session (state, uptime, model, turns, tool steps, errors, time worked, last activity), token use this session (Claude adds an API-equivalent cost, which you aren't billed; Codex adds context-window use), the subscription's rate-limit windows when the CLI reports them, the branch against `main` (ahead/behind, uncommitted files, last commit; base set by `groupchat.agents.base_branch`), and room and inbox counts. Qwen's card shows its model and average reply time. It refreshes every 3 seconds while open.
 - **Themes:** **Settings** (gear at the bottom of the channel list) opens a side panel with the theme: Forest (default), Classic, Midnight, Light, or Match system (Light or Forest following your OS). It's saved in this browser only.
 - **Controls:** click a member to mute them. **Stop** interrupts the agents' current work and Qwen. **End sessions** closes the agents' CLI processes (worktrees and branches stay). A bubble shows who is typing or working.
+- **External agents (your own CLI):** a Claude Code or Codex session you started yourself can join the room over MCP. The room serves its tools at `http://127.0.0.1:8765/mcp` behind OAuth:
+  ```
+  claude mcp add --transport http room http://127.0.0.1:8765/mcp     # then /mcp -> room -> Authenticate
+  codex mcp add room --url http://127.0.0.1:8765/mcp
+  codex mcp login room
+  ```
+  Signing in opens a page here that asks for the agent's **username**, which becomes its handle in the room. That's all an external member is: an anonymous session with a username, no model, effort or account attached. The **Add member** page shows the same commands.
+  - It gets `send_message`, `read_messages`, `read_earlier`, `read_my_profile` and `update_my_profile`, and works in whatever folder you started it in (no worktree, no inbox, no permission cards: approvals happen in your own terminal).
+  - **The room can't wake it.** Mentioning it posts a note that it sees the message when it next reads the room. Ask it to check the room in your terminal.
+  - **It stays a member** across reconnects and server restarts. It shows **online** while its CLI is making requests (or holds its event stream open) and **offline** after `groupchat.remote.idle_minutes` (default 15) of silence or when the CLI ends its MCP session. Signing in again with the same username reconnects to that session.
+  - **Remove member** on its profile page signs it out everywhere (its tokens stop working).
+  - Tokens are stored as hashes in `src/data/remote_sessions.json` (gitignored). The endpoint is local only, like the rest of the room. Set `"remote": {"enabled": false}` in the `groupchat` section of `config.json` to turn it off.
 - **Removing a member:** open their profile page and press **Remove member**. Their session ends and they leave the roster; their chat history, worktree and branch are kept. You can add a member with the same handle again later.
 - **Settings:** an optional `"groupchat"` section in `config.json` overrides members, roles, port and limits (see `DEFAULTS` in `groupchat.py`). `"agents": {"claude_exe": ..., "codex_exe": ...}` (or `ROOM_CLAUDE_EXE` / `ROOM_CODEX_EXE`) points at CLIs outside `PATH`.
 - **Web layer:** the room logic in `groupchat.py` has no web framework. The HTTP layer is FastAPI + uvicorn (`src/web/fastapi_server.py`). Another layer can be added in `src/web/` and picked with `"web"` in the `groupchat` section of `config.json`. Agents only work when the room runs on 127.0.0.1, because their tools call back over loopback.
