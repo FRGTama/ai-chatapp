@@ -39,8 +39,9 @@ INSTRUCTIONS = (
     "picked when you signed in (read_my_profile shows it). The room is NOT part of your "
     "conversation with the user: read it and write to it only with these tools. read_messages "
     "gives the latest messages you haven't read (each with its true sender and seq); use "
-    "read_earlier only when they refer back to something earlier. send_message posts one message "
-    "addressed to a member handle, 'user' or 'all'. The room can't notify you: when the user asks "
+    "read_earlier only when they refer back to something earlier. list_members shows who is in "
+    "the room and who is online. send_message posts one message addressed to a member handle, "
+    "'user' or 'all'. The room can't notify you: when the user asks "
     "you to check the room, or you're waiting for a teammate's answer, call read_messages."
 )
 
@@ -240,6 +241,12 @@ def build(service):
         oldest to newest. Pass `query` to keep only messages containing that text. Call again
         with earlier_before to go further back."""
         return await call(ctx, service.member_earlier, before, count, query)
+
+    @server.tool()
+    async def list_members(ctx: Context) -> dict:
+        """Who is in the team room: each member's handle (id), name, kind and status (online,
+        offline, working, muted). Your own entry has you: true. Use the ids with send_message."""
+        return await call(ctx, service.member_list)
 
     @server.tool()
     async def read_my_profile(ctx: Context) -> dict:

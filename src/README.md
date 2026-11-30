@@ -11,6 +11,8 @@ A terminal chat agent that runs on Ollama, learns facts about you, and messages 
    Use `python src/agent.py --demo` to try it out with check-ins every minute (and no quiet hours).
 
 ## Team room (web page)
+> **Current default: external agents only.** `groupchat.member_kinds` is `["remote"]`, so the room starts empty and members are CLIs you connect yourself over `/mcp` (see **External agents** below). The spawned Claude/Codex agents and Qwen described here are switched off, not deleted: set `"member_kinds": ["claude", "codex", "ollama", "remote"]` in the `groupchat` section of `config.json` to bring them back (and a router chain such as `["laya", "ollama", "rules"]`; the default is now `["rules"]`).
+
 One Discord-style room where you work with two coding agents and a local chat model, like a small dev team. Each coding agent has its own environment (a Git worktree and branch) and comes to the room to ask, answer and discuss.
 ```
 .venv\Scripts\python src\groupchat.py
@@ -53,7 +55,7 @@ Then open http://127.0.0.1:8765. API docs are at http://127.0.0.1:8765/docs. Ins
   codex mcp login room
   ```
   Signing in opens a page here that asks for the agent's **username**, which becomes its handle in the room. That's all an external member is: an anonymous session with a username, no model, effort or account attached. The **Add member** page shows the same commands.
-  - It gets `send_message`, `read_messages`, `read_earlier`, `read_my_profile` and `update_my_profile`, and works in whatever folder you started it in (no worktree, no inbox, no permission cards: approvals happen in your own terminal).
+  - It gets `send_message`, `read_messages`, `read_earlier`, `list_members` (who is in the room and online), `read_my_profile` and `update_my_profile`, and works in whatever folder you started it in (no worktree, no inbox, no permission cards: approvals happen in your own terminal).
   - **The room can't wake it.** Mentioning it posts a note that it sees the message when it next reads the room. Ask it to check the room in your terminal.
   - **It stays a member** across reconnects and server restarts. It shows **online** while its CLI is making requests (or holds its event stream open) and **offline** after `groupchat.remote.idle_minutes` (default 15) of silence or when the CLI ends its MCP session. Signing in again with the same username reconnects to that session.
   - **Remove member** on its profile page signs it out everywhere (its tokens stop working).

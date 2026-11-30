@@ -274,6 +274,10 @@ def create_app(service):
     def agent_read(request: Request, body: AgentRead | None = None):
         return call(service.agent_read, agent_token(request), bool(body and body.include_digest))
 
+    @app.post("/api/agent/members", include_in_schema=False)
+    def agent_members(request: Request):
+        return call(service.agent_members, agent_token(request))
+
     @app.post("/api/agent/earlier", include_in_schema=False)
     def agent_earlier(request: Request, body: AgentEarlier):
         return call(service.agent_earlier, agent_token(request), body.before, body.count, body.query)

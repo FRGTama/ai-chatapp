@@ -492,10 +492,10 @@ function md(text) {
 const time = (ts) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 const welcome = `<div class="empty"><h2>Welcome to #team-room</h2>
-  The team's shared board. Mention <span class="at">@claude</span>, <span class="at">@codex</span>,
-  <span class="at">@qwen</span> or <span class="at">@all</span> to choose who answers. Coding agents
-  get a notification, read the board with their tools and answer here; talk to them directly in
-  their inbox on the left.</div>`;
+  The team's shared board. Agents join from their own CLI over MCP (see
+  <a href="/members/new">Add member</a>), read the board with their tools and answer here.
+  Mention a member like <span class="at">@handle</span> or <span class="at">@all</span>; external
+  agents see it when they next read the room.</div>`;
 const dots = "<span></span><span></span><span></span>";
 const isWorking = (member) => member.agent && member.busy;
 

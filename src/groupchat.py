@@ -59,7 +59,7 @@ DEFAULTS = {
     "history_messages": 30,
     # Who a message naming members (without @) is addressed to. Routers are tried in order;
     # see routers.py. Options: laya_url, laya_threshold, rules_head_words, timeout.
-    "router": {"chain": ["ollama", "rules"]},
+    "router": {"chain": ["rules"]},
     # HTTP layer (src/web/, see WEB_LAYERS). "fastapi" needs fastapi + uvicorn (in .venv).
     "web": "fastapi",
     # Coding agents: "claude_exe"/"codex_exe" override the CLI paths.
@@ -70,6 +70,10 @@ DEFAULTS = {
     # External CLI agents joining over the room's MCP endpoint /mcp (OAuth, see
     # web/mcp_remote.py). idle_minutes: after how long without a request a session shows offline.
     "remote": {"enabled": True, "idle_minutes": 15},
+    # Which kinds of member the room has: "remote" (external CLI agents over /mcp), "claude" and
+    # "codex" (agents the room spawns in their own worktrees), "ollama" (the local chat model).
+    # Members of other kinds stay configured but are left out of the room.
+    "member_kinds": ["remote"],
     "members": [
         {"id": "claude", "name": "Claude", "kind": "claude", "color": "#d97757",
          "aliases": ["claude"],
@@ -112,6 +116,8 @@ for mid, record in member_records.items():
         MEMBERS.pop(mid, None)
         continue
     MEMBERS[mid] = {**MEMBERS.get(mid, {"enabled": True, "status": "checking"}), **record}
+MEMBER_KINDS = set(CFG.get("member_kinds") or ["remote"])
+MEMBERS = {mid: m for mid, m in MEMBERS.items() if m.get("kind") in MEMBER_KINDS}
 
 
 def write_records(updated):
@@ -470,7 +476,8 @@ def agent_brief(m):
         f"You are {m['name']}, a coding agent on a small team. The human user is the lead; your "
         f"teammates are: {roster(m)}.\n"
         f"Your handle is @{m['id']}. Personality: {m['role']}\n"
-        "Use read_my_profile and update_my_profile to view and personalize your profile.\n"
+        "Use read_my_profile and update_my_profile to view and personalize your profile, and "
+        "list_members to see who is in the room and online right now.\n"
         f"Your setup: {CAPABILITIES[m['kind']]} Your worktree is {info['worktree'] or 'your current folder'} "
         f"on branch {info['branch'] or 'feat/agent-' + m['id']}. The other coding agents have their "
         "own worktrees; work only in yours and follow the repository's AGENTS.md rules. You can use git "
@@ -896,7 +903,8 @@ def handle_user_message(text):
         # Free-for-all: everyone sees the message and decides alone whether to reply.
         everyone = [mid for mid in MEMBERS if MEMBERS[mid]["enabled"]]
         if not everyone:
-            HUB.notice("Every member is muted.")
+            HUB.notice("Every member is muted." if MEMBERS else
+                       "No members yet. Connect an external agent (see Add member).")
             return
         for mid in everyone:
             dispatch(mid, free=True)
@@ -904,7 +912,9 @@ def handle_user_message(text):
     if not turn:
         pick = pick_speaker()
         if not pick:
-            HUB.notice("No AI member is online. Check the member list on the right.")
+            HUB.notice("No member the room can call on is online. External agents see the "
+                       "room when they read it." if MEMBERS else
+                       "No members yet. Connect an external agent (see Add member).")
             return
         turn = [pick]
     for mid in turn:
@@ -1097,7 +1107,7 @@ class ChatService:
     def member_catalog(self):
         from agents import FALLBACK
         catalogs = {}
-        for kind in AGENT_KINDS:
+        for kind in (k for k in AGENT_KINDS if k in MEMBER_KINDS):
             models = {m["id"]: m for m in FALLBACK[kind]["models"]}
             for mid, member in tuple(MEMBERS.items()):
                 if member["kind"] == kind:
@@ -1110,6 +1120,8 @@ class ChatService:
         mid = data["handle"].strip().lower()
         name = data["name"].strip()
         kind, model, levels = data["provider"], data["model"], data["efforts"]
+        if kind not in MEMBER_KINDS or kind not in AGENT_KINDS:
+            raise ValueError("Spawned agents of this kind are off (groupchat.member_kinds).")
         if not re.fullmatch(r"[a-z][a-z0-9_-]{0,30}", mid) or mid.split("-")[0] in (
                 "con", "nul", "prn", "aux") or re.fullmatch(r"(com|lpt)[0-9]", mid):
             raise ValueError("Choose a valid handle starting with a letter.")
@@ -1166,8 +1178,6 @@ class ChatService:
         global MEMBERS
         if mid not in MEMBERS:
             raise KeyError("unknown member")
-        if len(MEMBERS) <= 1:
-            raise ValueError("Keep at least one member.")
         HUB.set_typing(mid, False)
         if is_agent(mid):
             expire_approvals(mid)
@@ -1366,6 +1376,26 @@ class ChatService:
 
     def agent_earlier(self, token, before, count=10, query=None):
         return self.member_earlier(RUNTIME.authenticate(token), before, count, query)
+
+    def agent_members(self, token):
+        return self.member_list(RUNTIME.authenticate(token))
+
+    def member_list(self, agent):
+        """The agents' list_members: who is in the room and whether they're online right now."""
+        out = [{"id": "user", "name": HUMAN_LABEL, "kind": "human"}]
+        for m in HUB.members_public():
+            status = m["status"]
+            if not m["enabled"]:
+                status = "muted"
+            elif m["agent"] and m.get("busy"):
+                status = "working"
+            elif m["agent"] and m.get("session") == "running":
+                status = "running"
+            out.append({"id": m["id"], "name": m["name"], "kind": m["kind"], "role": m["role"],
+                        "status": status, **({"you": True} if m["id"] == agent else {})})
+        return {"members": out,
+                "note": "Address a member by its id with send_message, or 'all'. External agents "
+                        "(kind remote) only see messages when they read the room."}
 
     def member_send(self, agent, to, text):
         text = str(text or "").strip()

@@ -60,6 +60,13 @@ def read_earlier(before: int, count: int = 10, query: str | None = None) -> dict
 
 
 @app.tool()
+def list_members() -> dict:
+    """Who is in the team room: each member's handle (id), name, kind and status (online,
+    offline, working, muted). Your own entry has you: true. Use the ids with send_message."""
+    return call("members", {})
+
+
+@app.tool()
 def read_my_profile() -> dict:
     """Read your member profile, including its page URL, bio and color."""
     return call("profile", {})

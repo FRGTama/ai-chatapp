@@ -145,7 +145,7 @@ customize.onsubmit=async e=>{
 };
 async function init(){
   if(id==="new"){const url=`http://127.0.0.1:${location.port || 80}/mcp`;byId("connectClaude").textContent=`claude mcp add --transport http room ${url}\n# then in Claude Code: /mcp -> room -> Authenticate`;byId("connectCodex").textContent=`codex mcp add room --url ${url}\ncodex mcp login room`;byId("external").hidden=false;}
-  if(id==="new"){byId("title").textContent="Add a member"; catalog=await api("/api/member-catalog");renderModels();create.hidden=false;}
+  if(id==="new"){byId("title").textContent="Add a member"; catalog=await api("/api/member-catalog");if(Object.keys(catalog).length){renderModels();create.hidden=false;}}
   else await showProfile();
 }
 init().catch(message);

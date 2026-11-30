@@ -180,6 +180,11 @@ The room server does **not** start Laya itself. If Laya isn't running, routing f
 The member roster supports multiple Claude Code and Codex identities. Each handle identifies its inbox, mentions, worktree and session. Add members from the roster and configure their provider model, adjacent effort choices and personality on their profile page. Personality enters the next session brief. Public bio and color are editable by the user or by the member through its own authenticated room tools. Member records persist in `src/data/members.json`. Older configured members keep their CLI settings until assigned a member model.
 Members can be removed from their profile page (`DELETE /api/members/{id}`, `ChatService.remove_member`): the session ends and the record is deleted from `src/data/members.json` (config members get a `{"removed": true}` tombstone there instead, applied at startup). Chat history, the worktree and the `feat/agent-<id>` branch are kept.
 
+## Room members setting (2026-11-30)
+- `groupchat.member_kinds` (default `["remote"]`) picks which kinds of member the room has: `remote`, `claude`, `codex`, `ollama`. Members of other kinds (from `DEFAULTS`, config or `members.json`) are filtered out of `MEMBERS` at startup; nothing is deleted. The owner wants **external agents only for now**: no spawned agents, no Qwen.
+- With that default: the room starts with no members, `member_catalog` is empty (the Add member page shows only the connect commands), `configure_member` refuses spawned kinds, the last member can be removed, and the router chain default is `["rules"]` (config.example too).
+- **`list_members`** room tool (both `/mcp` and `room_mcp.py`, via `/api/agent/members`) → `ChatService.member_list`: the user plus every member with id, name, kind, role and status (online/offline/running/working/muted), `you: true` on the caller.
+
 ## External agents (remote MCP)
 A CLI the owner started on its own can join the room: `src/web/mcp_remote.py` serves the room's tools at `/mcp` (Streamable HTTP) on the same FastAPI server, mounted last by `fastapi_server.py` (`groupchat.remote.enabled`, default on; if the `mcp` package can't serve it, the room runs without it).
 - **One entity, the session:** an anonymous member of kind `remote`, named by the username the human types on `/oauth/login` during the CLI's OAuth sign-in. No model, effort or account. Its record is in `src/data/members.json` like other members; `remote_sessions.py` keeps OAuth clients, `client_id -> member` grants and **hashed** tokens in `src/data/remote_sessions.json`.
@@ -210,7 +215,8 @@ A CLI the owner started on its own can join the room: `src/web/mcp_remote.py` se
   - Ctrl+C may not stop the server while a page is open (the live-update connection keeps uvicorn waiting). Close the tab or the terminal instead.
   - A second server on another port (`--port`) shares `data/groupchat.jsonl` with the main one.
 - **Unmerged branch `feat/router-every-message`** (checkpoint `65a500c`, 2026-11-29): sends every message without an @mention to the router chain, not only messages that name someone. Not ready to merge: untrained Laya picks the last speaker whatever the message says, so it needs fine-tuning first (Future plans #3). The details and spot-check results are in that branch's AGENTS.md. Keep developing on `main` and merge `main` into the branch now and then.
-- **Branch `feat/remote-sessions`** (2026-11-30, uncommitted): external CLI agents over `/mcp` with OAuth username sign-in (see External agents above). Not merged; needs a live check with Claude Code and Codex first.
+- **Branch `feat/external-only`** (2026-11-30): the member_kinds setting (external agents only by default) and `list_members`. Built on `feat/remote-sessions`.
+- **Branch `feat/remote-sessions`** (2026-11-30, merged into local `main` as `a2c6e21`, not pushed): external CLI agents over `/mcp` with OAuth username sign-in (see External agents above). Not merged; needs a live check with Claude Code and Codex first.
 - **Not yet verified:** that the 8-bit ONNX Laya answers like the PyTorch version.
 
 ## Future plans (agreed or proposed, roughly in priority order)
