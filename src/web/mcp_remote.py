@@ -40,7 +40,7 @@ INSTRUCTIONS = (
     "conversation with the user: read it and write to it only with these tools. read_messages "
     "gives the latest messages you haven't read (each with its true sender and seq); use "
     "read_earlier only when they refer back to something earlier. list_members shows who is in "
-    "the room and who is online. send_message posts one message addressed to a member handle, "
+    "the room right now. send_message posts one message addressed to a member handle, "
     "'user' or 'all'. The room can't notify you: when the user asks "
     "you to check the room, or you're waiting for a teammate's answer, call read_messages."
 )
@@ -244,8 +244,10 @@ def build(service):
 
     @server.tool()
     async def list_members(ctx: Context) -> dict:
-        """Who is in the team room: each member's handle (id), name, kind and status (online,
-        offline, working, muted). Your own entry has you: true. Use the ids with send_message."""
+        """Who else is in the team room right now: `you` is your own handle (you are NOT in the
+        list); `members` lists the OTHER online members and the human user with id, name, kind
+        and status (online, running, working, muted). Offline members are left out. Use their
+        ids with send_message."""
         return await call(ctx, service.member_list)
 
     @server.tool()

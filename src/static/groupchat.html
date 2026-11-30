@@ -1164,6 +1164,7 @@ function profileHtml(p) {
   } else if (p.kind === "remote") {
     html += `<h4>Connection</h4>`;
     html += row("Last request", st.last_seen ? ago(st.last_seen) : "not since the server started");
+    html += row("Wake-ups", st.listening ? "channel listening" : "no channel (reads when it checks)");
     html += row("Joined", st.joined ? ago(st.joined) : null);
     html += `<div class="note">An external CLI: the room can't start its turns, it reads the room when it checks.</div>`;
     html += `<h4>Room</h4>` + row("Posts", `${room.posts}${room.last_post ? ` · last ${ago(room.last_post)}` : ""}`);

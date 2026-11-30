@@ -31,8 +31,7 @@
       "laya_threshold": 0.5
     },
     "remote": {
-      "enabled": true,
-      "idle_minutes": 15
+      "enabled": true
     },
     "member_kinds": ["remote"]
   }

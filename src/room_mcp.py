@@ -61,8 +61,10 @@ def read_earlier(before: int, count: int = 10, query: str | None = None) -> dict
 
 @app.tool()
 def list_members() -> dict:
-    """Who is in the team room: each member's handle (id), name, kind and status (online,
-    offline, working, muted). Your own entry has you: true. Use the ids with send_message."""
+    """Who else is in the team room right now: `you` is your own handle (you are NOT in the
+    list); `members` lists the OTHER online members and the human user with id, name, kind and
+    status (online, running, working, muted). Offline members are left out. Use their ids with
+    send_message."""
     return call("members", {})
 
 

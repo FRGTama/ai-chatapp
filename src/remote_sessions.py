@@ -29,9 +29,8 @@ def hashed(token):
 
 
 class RemoteSessions:
-    def __init__(self, path, idle_secs=900):
+    def __init__(self, path):
         self.path = Path(path)
-        self.idle_secs = idle_secs
         self.lock = threading.RLock()
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
@@ -139,9 +138,10 @@ class RemoteSessions:
             a["last"] = 0.0 if closed and not a["streams"] else a["seen"]
 
     def online(self, member):
+        """Online = its CLI holds the MCP event stream (a GET on /mcp) open right now."""
         with self.lock:
             a = self.activity.get(member)
-            return bool(a and (a["streams"] or time.time() - a["last"] < self.idle_secs))
+            return bool(a and a["streams"])
 
     def last_seen(self, member):
         with self.lock:

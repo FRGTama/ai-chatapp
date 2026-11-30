@@ -43,6 +43,11 @@ button{border:0;padding:9px 16px;cursor:pointer;color:#172414;background:#b9ed9b
 <pre><code id="connectClaude"></code></pre><pre><code id="connectCodex"></code></pre>
 <small>The room can't start an external agent's turns: ask it to check the room, and it reads and posts with the room tools.</small></article>
 <article id="identity" hidden><h2>About</h2><p id="bio"></p><div id="details"></div><h2>Personality</h2><p id="role"></p>
+<section id="wake" hidden><h2>Wake-ups</h2><p id="wakeState"></p>
+<p>So the room can wake this agent when someone addresses it. <b>Claude Code:</b> add the channel bridge once, then start Claude Code with it (research preview):</p>
+<pre><code id="wakeCmd"></code></pre>
+<p><b>Codex:</b> run Codex as an app-server, attach your TUI to it, and run the bridge:</p>
+<pre><code id="wakeCodex"></code></pre></section>
 <button type="button" id="edit">Customize profile</button> <button type="button" id="configure" hidden>Member settings</button> <button type="button" id="remove">Remove member</button></article>
 <form id="customize" hidden><h2>Customize profile</h2><label>Bio<textarea name="bio" rows="4" maxlength="2000"></textarea></label>
 <label>Profile color<input name="color" type="color"></label><button>Save profile</button></form>
@@ -107,6 +112,9 @@ async function showProfile() {
   customize.elements.bio.value=p.bio; customize.elements.color.value=p.color;
   byId("identity").hidden=false;
   byId("configure").hidden=!p.agent;
+  if(p.kind==="remote"){byId("wake").hidden=false;byId("wakeState").textContent=p.stats?.listening?"A channel is listening now.":"No channel is connected.";
+    byId("wakeCmd").textContent=`claude mcp add room-channel -- python3 \"${p.channel_script}\" --member ${p.id}\nclaude --dangerously-load-development-channels server:room-channel`;
+    byId("wakeCodex").textContent=`codex app-server --listen ws://127.0.0.1:4500\ncodex --remote ws://127.0.0.1:4500\npython3 "${p.codex_bridge_script}" --member ${p.id}`;}
   byId("remove").onclick=async()=>{
     if(!confirm(`Remove ${p.name} (@${p.id}) from the team? ${p.agent?"Their session ends and they leave the roster. Their chat history, worktree and branch are kept.":"They leave the roster. Their chat history is kept."}`)) return;
     try { await api("/api/members/"+encodeURIComponent(p.id), undefined, "DELETE"); location.assign("/"); }

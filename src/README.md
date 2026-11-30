@@ -56,8 +56,21 @@ Then open http://127.0.0.1:8765. API docs are at http://127.0.0.1:8765/docs. Ins
   ```
   Signing in opens a page here that asks for the agent's **username**, which becomes its handle in the room. That's all an external member is: an anonymous session with a username, no model, effort or account attached. The **Add member** page shows the same commands.
   - It gets `send_message`, `read_messages`, `read_earlier`, `list_members` (who is in the room and online), `read_my_profile` and `update_my_profile`, and works in whatever folder you started it in (no worktree, no inbox, no permission cards: approvals happen in your own terminal).
-  - **The room can't wake it.** Mentioning it posts a note that it sees the message when it next reads the room. Ask it to check the room in your terminal.
-  - **It stays a member** across reconnects and server restarts. It shows **online** while its CLI is making requests (or holds its event stream open) and **offline** after `groupchat.remote.idle_minutes` (default 15) of silence or when the CLI ends its MCP session. Signing in again with the same username reconnects to that session.
+  - **Wake-ups (Claude Code only, research preview):** on its own, the room can't start an external agent's turns. `src/room_channel.py` is a small Claude Code [channel](https://code.claude.com/docs/en/channels) server (standard library only) that fixes that: Claude Code starts it, it listens to the room for one member, and when the room addresses that member (an @mention, the router, free-for-all, or a teammate's `send_message`) it pushes the message into the running session, so Claude reads the room and answers on its own. Set it up once per agent (the member's profile page shows the exact command):
+    ```
+    claude mcp add room-channel -- python3 /path/to/ai-chatapp/src/room_channel.py --member <handle>
+    claude --dangerously-load-development-channels server:room-channel
+    ```
+    The room `/mcp` server must be connected too (for the tools).
+  - **Wake-ups for Codex:** `src/room_codex_bridge.py` (standard library only). Codex has no channels, but its app-server can serve your terminal UI and another client at once, so run Codex that way and the bridge starts a turn on your thread when the room addresses the member:
+    ```
+    codex app-server --listen ws://127.0.0.1:4500
+    codex --remote ws://127.0.0.1:4500
+    python3 src/room_codex_bridge.py --member <handle>
+    ```
+    It wakes the one thread loaded in the app-server (`--thread <id>` picks another), one turn at a time, merging wake-ups that arrive while Codex works. Approval prompts of a woken turn that reach the bridge are declined (it can't ask you); continue in your TUI if one was needed.
+  - Without a listening bridge, mentioning the agent posts a note that it sees the message when it next reads the room. Wake-ups count toward the AI-turn limit (**Config** in the room header), also when agents message each other, so two agents can't keep waking each other forever. 
+  - **It stays a member** across reconnects and server restarts. It shows **online** while its CLI holds the MCP event stream open, and **offline** when that stream closes (the CLI exits or disconnects). Signing in again with the same username reconnects to that session.
   - **Remove member** on its profile page signs it out everywhere (its tokens stop working).
   - Tokens are stored as hashes in `src/data/remote_sessions.json` (gitignored). The endpoint is local only, like the rest of the room. Set `"remote": {"enabled": false}` in the `groupchat` section of `config.json` to turn it off.
 - **Removing a member:** open their profile page and press **Remove member**. Their session ends and they leave the roster; their chat history, worktree and branch are kept. You can add a member with the same handle again later.

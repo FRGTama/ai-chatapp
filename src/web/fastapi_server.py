@@ -274,6 +274,32 @@ def create_app(service):
     def agent_read(request: Request, body: AgentRead | None = None):
         return call(service.agent_read, agent_token(request), bool(body and body.include_digest))
 
+    @app.get("/api/remote/{member_id}/notifications", include_in_schema=False)
+    async def remote_notifications(member_id: str, request: Request):
+        """Wake-ups for one external agent, for its channel bridge (room_channel.py): SSE,
+        loopback only, starting from now."""
+        agent_token(request)  # loopback-only check
+        if not service.is_remote(member_id):
+            raise HTTPException(404, "not an external member")
+
+        async def stream():
+            service.remote_listener(member_id, 1)
+            try:
+                cursor = service.event_cursor()
+                yield ": listening\n\n"
+                while not await request.is_disconnected() and service.is_remote(member_id):
+                    notes, cursor = await asyncio.to_thread(
+                        service.remote_notifications, member_id, cursor, 15.0)
+                    if not notes:
+                        yield ": ping\n\n"
+                    for note in notes:
+                        yield f"data: {json.dumps(note, ensure_ascii=False)}\n\n"
+            finally:
+                service.remote_listener(member_id, -1)
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache"})
+
     @app.post("/api/agent/members", include_in_schema=False)
     def agent_members(request: Request):
         return call(service.agent_members, agent_token(request))

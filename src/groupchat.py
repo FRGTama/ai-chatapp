@@ -68,8 +68,8 @@ DEFAULTS = {
     # "rolling_digest" = one running summary of the older room messages, for fresh sessions.
     "context": {"backend": "window"},
     # External CLI agents joining over the room's MCP endpoint /mcp (OAuth, see
-    # web/mcp_remote.py). idle_minutes: after how long without a request a session shows offline.
-    "remote": {"enabled": True, "idle_minutes": 15},
+    # web/mcp_remote.py). A session is online while its CLI holds the MCP event stream open.
+    "remote": {"enabled": True},
     # Which kinds of member the room has: "remote" (external CLI agents over /mcp), "claude" and
     # "codex" (agents the room spawns in their own worktrees), "ollama" (the local chat model).
     # Members of other kinds stay configured but are left out of the room.
@@ -152,8 +152,12 @@ def is_remote(mid):
     return mid in MEMBERS and MEMBERS[mid]["kind"] == "remote"
 
 
-REMOTE = RemoteSessions(DATA / "remote_sessions.json",
-                        idle_secs=60 * float(CFG.get("remote", {}).get("idle_minutes", 15)))
+REMOTE = RemoteSessions(DATA / "remote_sessions.json")
+LISTENERS = {}  # remote member -> open notification streams (room_channel.py wake-up bridges)
+
+
+def remote_listening(mid):
+    return LISTENERS.get(mid, 0) > 0
 
 
 # -------------------------------------------------------------------- state
@@ -233,6 +237,8 @@ class Hub:
             item["agent"] = is_agent(m["id"])
             if item["agent"]:
                 item.update(RUNTIME.info(m["id"]))
+            elif m["kind"] == "remote":
+                item["listening"] = remote_listening(m["id"])
             out.append(item)
         return out
 
@@ -806,10 +812,11 @@ def dispatch(mid, free=False, reply_to=None, budget=True):
     later, on their own); chat members are queued for the worker."""
     if mid not in MEMBERS or not MEMBERS[mid]["enabled"] or HUB.stop_flag.is_set():
         return
-    if is_remote(mid):  # it reads the room itself; nothing to start and no turn spent
+    if is_remote(mid) and not remote_listening(mid):
+        # Nothing can wake it: it sees this when it next reads the room. No turn spent.
         if budget and not free:
-            HUB.notice(f"{MEMBERS[mid]['name']} is an external agent: it sees this when it next "
-                       "reads the room.")
+            HUB.notice(f"{MEMBERS[mid]['name']} is an external agent without a wake-up channel: "
+                       "it sees this when it next reads the room.")
         return
     if budget and CFG["max_ai_replies_per_message"] is not None:  # None = unlimited
         if HUB.budget <= 0:
@@ -819,8 +826,21 @@ def dispatch(mid, free=False, reply_to=None, budget=True):
         HUB.budget -= 1
     if is_agent(mid):
         send_to_agent(mid, free)
+    elif is_remote(mid):
+        notify_remote(mid, free)
     else:
         HUB.jobs.put(("ask", mid, free, reply_to))
+
+
+def notify_remote(mid, free=False):
+    """Wake an external agent through its channel bridge (room_channel.py): an event on its
+    notification stream that the bridge pushes into its Claude Code session."""
+    latest = next((x for x in reversed(HUB.messages) if in_room(x) and x["author"] != mid), None)
+    if latest is None:
+        return
+    HUB.emit({"type": "remote_notify", "member": mid, "seq": latest["seq"],
+              "from": sender_label(latest["author"]), "text": latest["text"][:1500],
+              "free": bool(free)})
 
 
 def followups(mid, reply):
@@ -1015,6 +1035,22 @@ class ChatService:
         REMOTE.touch(mid, stream, closed)
         self._remote_status(mid)
 
+    def remote_listener(self, mid, delta):
+        """A wake-up bridge opened (+1) or closed (-1) its notification stream."""
+        with HUB.cond:
+            LISTENERS[mid] = max(0, LISTENERS.get(mid, 0) + delta)
+        HUB.emit_status()
+
+    def event_cursor(self):
+        with HUB.cond:
+            return len(HUB.events)
+
+    def remote_notifications(self, mid, cursor, timeout=15.0):
+        """Block up to `timeout` s for wake-ups for this member after `cursor`.
+        Returns (notifications, new cursor)."""
+        new, cursor = self.events_since(cursor, timeout)
+        return [e for e in new if e.get("type") == "remote_notify" and e.get("member") == mid], cursor
+
     def _remote_status(self, mid):
         m = MEMBERS.get(mid)
         status = "online" if REMOTE.online(mid) else "offline"
@@ -1023,7 +1059,8 @@ class ChatService:
             HUB.emit_status()
 
     def _remote_presence(self):
-        """Sessions that went quiet show offline after groupchat.remote.idle_minutes."""
+        """Re-check external sessions' status now and then (a safety net: it changes when their
+        event stream opens or closes)."""
         while True:
             time.sleep(30)
             for mid in [k for k in MEMBERS if is_remote(k)]:
@@ -1307,7 +1344,10 @@ class ChatService:
         elif is_remote(member_id):
             card["connection"] = "External CLI over MCP (OAuth)"
             card["billing"] = "its own account"
-            card["stats"] = {"last_seen": REMOTE.last_seen(member_id), "joined": m.get("joined")}
+            card["stats"] = {"last_seen": REMOTE.last_seen(member_id), "joined": m.get("joined"),
+                             "listening": remote_listening(member_id)}
+            card["channel_script"] = str(HERE / "room_channel.py")
+            card["codex_bridge_script"] = str(HERE / "room_codex_bridge.py")
             card["room"]["unread"] = sum(1 for x in room if x["seq"] > LAST_SEEN.get(member_id, 0)
                                          and x["author"] != member_id)
         else:
@@ -1381,10 +1421,15 @@ class ChatService:
         return self.member_list(RUNTIME.authenticate(token))
 
     def member_list(self, agent):
-        """The agents' list_members: who is in the room and whether they're online right now."""
+        """The agents' list_members: who else is in the room right now. Offline members are left
+        out; their records and history stay. The caller is left out of `members` and described
+        under `you`, because agents read their own entry in a list as someone else."""
+        me = MEMBERS.get(agent, {})
         out = [{"id": "user", "name": HUMAN_LABEL, "kind": "human"}]
         for m in HUB.members_public():
             status = m["status"]
+            if m["id"] == agent or status == "offline":
+                continue
             if not m["enabled"]:
                 status = "muted"
             elif m["agent"] and m.get("busy"):
@@ -1392,10 +1437,14 @@ class ChatService:
             elif m["agent"] and m.get("session") == "running":
                 status = "running"
             out.append({"id": m["id"], "name": m["name"], "kind": m["kind"], "role": m["role"],
-                        "status": status, **({"you": True} if m["id"] == agent else {})})
-        return {"members": out,
-                "note": "Address a member by its id with send_message, or 'all'. External agents "
-                        "(kind remote) only see messages when they read the room."}
+                        "status": status})
+        return {"you": {"id": agent, "name": me.get("name", agent),
+                        "note": "This is you. You are not in the members list."},
+                "members": out,
+                "note": "These are the OTHER members online now. Address one by its id with "
+                        "send_message, or 'all'. An external agent (kind remote) is woken by the "
+                        "room only if it runs the room-channel bridge; otherwise it sees messages "
+                        "when it next reads the room."}
 
     def member_send(self, agent, to, text):
         text = str(text or "").strip()
@@ -1408,6 +1457,10 @@ class ChatService:
         for mid in targets:
             if is_agent(mid):
                 dispatch(mid, budget=False)
+            elif is_remote(mid):
+                # External agents reply on their own when woken, so these turns count toward
+                # max_ai_replies_per_message: two of them can't keep waking each other forever.
+                dispatch(mid, budget=True)
             else:
                 dispatch(mid, reply_to=agent, budget=False)
         return {"seq": msg["seq"]}
